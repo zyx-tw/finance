@@ -24,8 +24,6 @@ const CATEGORY_LABEL: Record<string, string> = {
 // A row is one of the categories, or a transfer between own accounts, which is no cost and no income.
 const CATEGORY_ITEMS = [...CATEGORIES, "Transfer"].map(value => ({ value, label: CATEGORY_LABEL[value] }))
 
-// The sign-in screen's word, drawn in characters that glow in the dark theme.
-
 export function FinanceApp() {
   const [me, setMe] = useState<Me | null>(null)
 
@@ -45,7 +43,7 @@ export function FinanceApp() {
     window.location.assign("https://auth.zyx.tw/")
   }
 
-  // The top right corner is text, as every corner is. The d key switches light and dark.
+  // The top right corner is text, as every corner is.
   const actions = (
     <button type="button" onClick={logout} className={cornerLink}>
       登出
