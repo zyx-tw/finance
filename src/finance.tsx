@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { MonthFlow, WorthLine } from "@/charts"
-import { Ascii, textField } from "@/components/ascii"
 import { BlockColumns, BrailleChart, heat, Meter } from "@/components/glyph-chart"
 import { cornerLink } from "@/components/corners"
 import { SectionTitle } from "@/components/section-title"
 import { TaskShell } from "@/components/task-shell"
-import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -27,7 +25,6 @@ const CATEGORY_LABEL: Record<string, string> = {
 const CATEGORY_ITEMS = [...CATEGORIES, "Transfer"].map(value => ({ value, label: CATEGORY_LABEL[value] }))
 
 // The sign-in screen's word, drawn in characters that glow in the dark theme.
-const WORDMARK = textField("FINANCE")
 
 export function FinanceApp() {
   const [me, setMe] = useState<Me | null>(null)
@@ -35,6 +32,11 @@ export function FinanceApp() {
   useEffect(() => {
     api<Me>("/api/auth/me").then(setMe, () => setMe({ authenticated: false }))
   }, [])
+
+  // Signed out: go straight to auth.zyx.tw. There is no sign-in screen here.
+  useEffect(() => {
+    if (me && !me.authenticated) window.location.replace("/auth/start")
+  }, [me])
 
   // Signing out here alone would let Sign in come straight back through auth.zyx.tw,
   // so finish at auth.zyx.tw, where "Sign out" ends every service in this browser.
@@ -44,21 +46,18 @@ export function FinanceApp() {
   }
 
   // The top right corner is text, as every corner is. The d key switches light and dark.
-  const actions = me?.authenticated && (
+  const actions = (
     <button type="button" onClick={logout} className={cornerLink}>
       登出
     </button>
   )
 
+  // Nothing renders until the session is known; signed out leaves for auth.zyx.tw.
+  if (!me?.authenticated) return null
+
   return (
-    <TaskShell title="Finance" actions={actions} wide center={!me?.authenticated} hideTitle={!me?.authenticated} lang={me?.authenticated ? "zh-TW" : "en"}>
-      {me && !me.authenticated && (
-        <section aria-label="Sign in" className="flex w-full max-w-xl flex-col items-center gap-6">
-          <Ascii aria-hidden="true" source={WORDMARK} look="classic" cell={7} effects={{ bloom: 1.2, scanlines: true }} className="block h-40 w-full" />
-          <Button onClick={() => window.location.assign("/auth/start")}>Sign in</Button>
-        </section>
-      )}
-      {me?.authenticated && <Workspace />}
+    <TaskShell title="Finance" actions={actions} wide lang="zh-TW">
+      <Workspace />
     </TaskShell>
   )
 }
