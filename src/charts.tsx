@@ -80,15 +80,15 @@ export function MonthFlow({ summary, label }: { summary: Summary; label: (catego
       {l.map((n, i) => (
         <g key={`ln-${n.label}`}>
           <rect x={LEFT} y={n.y} width={BAR} height={n.h} rx={2} className="fill-foreground" />
-          <text x={LEFT - 8} y={lY[i] - 8} textAnchor="end" dominantBaseline="middle" className="fill-foreground text-[13px]">{n.label}</text>
-          <text x={LEFT - 8} y={lY[i] + 8} textAnchor="end" dominantBaseline="middle" className="fill-muted-foreground text-[12px] tabular-nums">{money(n.amount)}</text>
+          <text x={LEFT - 8} y={lY[i] - 8} textAnchor="end" dominantBaseline="middle" className="fill-foreground text-caption">{n.label}</text>
+          <text x={LEFT - 8} y={lY[i] + 8} textAnchor="end" dominantBaseline="middle" className="fill-muted-foreground text-caption tabular-nums">{money(n.amount)}</text>
         </g>
       ))}
       <rect x={MID} y={middle.y} width={BAR} height={middle.h} rx={2} className="fill-foreground" />
       {r.map((n, i) => (
         <g key={`rn-${n.label}`}>
           <rect x={RIGHT} y={n.y} width={BAR} height={n.h} rx={2} className="fill-foreground" />
-          <text x={RIGHT + BAR + 8} y={rY[i]} dominantBaseline="middle" className="fill-foreground text-[13px]">
+          <text x={RIGHT + BAR + 8} y={rY[i]} dominantBaseline="middle" className="fill-foreground text-caption">
             {n.label} <tspan className="fill-muted-foreground tabular-nums">{money(n.amount)}</tspan>
           </text>
         </g>
@@ -121,9 +121,9 @@ export function WorthLine({ summary }: { summary: Summary }) {
           <title>{`${p.month} ${money(p.net_worth)}`}</title>
         </circle>
       ))}
-      <text x={x(points.length - 1)} y={y(last.net_worth) - 10} textAnchor="end" className="fill-foreground text-[13px] tabular-nums">{money(last.net_worth)}</text>
-      <text x={pad.l} y={h - 6} className="fill-muted-foreground text-[12px] tabular-nums">{points[0].month}</text>
-      <text x={w - pad.r} y={h - 6} textAnchor="end" className="fill-muted-foreground text-[12px] tabular-nums">{last.month}</text>
+      <text x={x(points.length - 1)} y={y(last.net_worth) - 10} textAnchor="end" className="fill-foreground text-caption tabular-nums">{money(last.net_worth)}</text>
+      <text x={pad.l} y={h - 6} className="fill-muted-foreground text-caption tabular-nums">{points[0].month}</text>
+      <text x={w - pad.r} y={h - 6} textAnchor="end" className="fill-muted-foreground text-caption tabular-nums">{last.month}</text>
     </svg>
   )
 }
