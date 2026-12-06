@@ -76,6 +76,15 @@ test("a result lower down, a failed DMARC or another domain is not", () => {
       ])
     )
   ).toEqual({ ok: false, reason: "dkim" })
+  // Two results in one header: not one receiver's own.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace("compauth=pass", "dmarc=pass header.from=info.esunbank.com"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dmarc" })
   // A receiver id that only starts like Microsoft's.
   expect(
     verifyOutlookCopy(

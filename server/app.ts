@@ -126,8 +126,14 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     }
     const undo = /^\/api\/v1\/batches\/([^/]+)\/revert$/.exec(path)
     if (undo && req.method === "POST") {
-      const result = ledger.revert(decodeURIComponent(undo[1]))
-      log("batch.reverted", { removed: result.removed, restored: result.restored, kept: result.kept, unpaired: result.unpaired })
+      let name: string
+      try {
+        name = decodeURIComponent(undo[1])
+      } catch {
+        throw new HttpError(404)
+      }
+      const result = ledger.revert(name)
+      log("batch.reverted", { removed: result.removed, handed: result.handed, restored: result.restored, kept: result.kept, unpaired: result.unpaired })
       return json(result)
     }
     const row = /^\/api\/v1\/transactions\/(\d+)$/.exec(path)

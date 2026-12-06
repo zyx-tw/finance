@@ -59,6 +59,9 @@ export function verifyOutlookCopy(raw: string): Verdict {
   // The receiver's id is the header's first word, exactly; "mx.microsoft.com.other.test" is someone else.
   if (!top || !/^mx\.microsoft\.com(\s+\d+)?\s*;/i.test(top.value))
     return { ok: false, reason: "no-receiver-result" }
+  // One result per header: a second dmarc= means the header is not one receiver's own.
+  if ((top.value.match(/\bdmarc=/gi) ?? []).length !== 1)
+    return { ok: false, reason: "dmarc" }
   const dmarc = /(?:^|;)\s*dmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(
     top.value
   )

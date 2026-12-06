@@ -92,7 +92,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     if (!BATCH.test(batch)) throw new HttpError(422, "batch must be lower case letters, digits, '.', ':', '_' and '-'")
     const result = { batch, accounts: 0, balances: 0, statements: 0, inserted: 0, duplicates: 0, transfers: 0 }
     // Every value this batch writes outside its own new rows, to put back on revert.
-    const undo = (kind: "account" | "balance" | "statement" | "row", key: string, before: unknown, after: unknown, partner: number | null = null) =>
+    const undo = (kind: "account" | "balance" | "statement" | "row" | "claim", key: string, before: unknown, after: unknown, partner: number | null = null) =>
       db
         .query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, ?, ?, ?, ?, ?)")
         .run(batch, kind, key, before == null ? null : JSON.stringify(before), JSON.stringify(after), partner)
@@ -180,7 +180,12 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           now,
         ).changes
         if (changes) result.inserted++
-        else result.duplicates++
+        else {
+          result.duplicates++
+          // This batch sent the row too: if the batch that made it is taken back, the row stays with this one.
+          const row = db.query("select id, batch from transactions where account_id = ? and external_id = ?").get(account, externalId) as { id: number; batch: string | null } | null
+          if (row && row.batch !== batch) undo("claim", String(row.id), null, { batch })
+        }
       }
       const own = (row: { batch: string | null }) => row.batch === batch
       follow((row, after) => {
@@ -196,7 +201,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
   function batches(limit = 100) {
     return db
       .query("select b.id, b.source, b.created_at, b.reverted_at, (select count(*) from transactions t where t.batch = b.id) as rows from batches b order by b.created_at desc, b.id desc limit ?")
-      .all(Math.min(Math.max(limit, 1), 1000))
+      .all(Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 1000) : 100)
   }
 
   /**
@@ -212,7 +217,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     const found = db.query("select reverted_at from batches where id = ?").get(batch) as { reverted_at: number | null } | null
     if (!found) throw new HttpError(404, "no such batch")
     if (found.reverted_at) throw new HttpError(409, "this batch was already reverted")
-    const result = { batch, removed: 0, restored: 0, kept: 0, unpaired: 0 }
+    const result = { batch, removed: 0, handed: 0, restored: 0, kept: 0, unpaired: 0 }
     type Step = { seq: number; batch: string; kind: string; key: string; before: string | null; after: string; partner: number | null }
     const READ: Record<string, (key: string) => unknown> = {
       balance: key => db.query("select amount from balances where account_id = ? and date = ?").get(...(JSON.parse(key) as [string, string])),
@@ -247,12 +252,20 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     db.transaction(() => {
       // Ids handed out so far stay used.
       db.query("insert into meta (key, value) values ('tx_high_water', coalesce((select max(id) from transactions), 0)) on conflict(key) do update set value = max(value, excluded.value)").run()
+      const live = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
+      // A row a batch still in place sent again moves to that batch instead of going.
+      for (const { id } of db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]) {
+        const claim = db.query(`${live} and u.kind = 'claim' and u.key = ? order by u.seq desc limit 1`).get(String(id)) as { batch: string } | null
+        if (claim) {
+          db.query("update transactions set batch = ? where id = ?").run(claim.batch, id)
+          result.handed++
+        }
+      }
       const gone = new Set((db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]).map(r => r.id))
       result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
-      const live = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
       // Each value this batch wrote, once, by its last write.
-      const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? group by kind, key").all(batch) as { kind: string; key: string; seq: number }[]
+      const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' group by kind, key").all(batch) as { kind: string; key: string; seq: number }[]
       for (const { kind, key, seq } of mine) {
         if (kind === "row" && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step

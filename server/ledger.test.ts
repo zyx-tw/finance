@@ -399,3 +399,18 @@ test("a reverted batch's ids are never given to new rows", async () => {
   // A stale edit of the old id finds nothing.
   expect((await req(`/api/v1/transactions/${first}`, { method: "PATCH", body: JSON.stringify({ category: "Food" }) })).status).toBe(404)
 })
+
+test("a row another batch sent again stays when the first batch goes", async () => {
+  const row = { account: "bank", date: "2026-10-25", amount: -66, description: "重送測試" }
+  await send({ batch: "c-a", transactions: [row] })
+  expect((await body(send({ batch: "c-b", transactions: [row] }))).duplicates).toBe(1)
+  expect(await body(req("/api/v1/batches/c-a/revert", { method: "POST" }))).toMatchObject({ removed: 0, handed: 1 })
+  expect((await body(req("/api/v1/transactions?q=重送測試"))).length).toBe(1)
+  expect(await body(req("/api/v1/batches/c-b/revert", { method: "POST" }))).toMatchObject({ removed: 1 })
+  expect((await body(req("/api/v1/transactions?q=重送測試"))).length).toBe(0)
+})
+
+test("bad input to the batch routes is a 4xx, not a crash", async () => {
+  expect((await req("/api/v1/batches?limit=abc")).status).toBe(200)
+  expect((await req("/api/v1/batches/%E0%A4%A/revert", { method: "POST" })).status).toBe(404)
+})

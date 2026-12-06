@@ -73,7 +73,7 @@ export function openDb(path: string) {
     create table if not exists batch_undo (
       seq integer primary key autoincrement,
       batch text not null references batches(id),
-      kind text not null check (kind in ('account', 'balance', 'statement', 'row')),
+      kind text not null check (kind in ('account', 'balance', 'statement', 'row', 'claim')),
       key text not null,
       before text,
       after text not null,
