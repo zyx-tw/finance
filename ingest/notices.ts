@@ -185,6 +185,8 @@ function esunDaily(
   cells.forEach((c, i) => {
     const way = /^帳務異動-(轉入|轉出)$/.exec(c)?.[1]
     if (!way) return
+    // The account cell must hold a masked account number: a blank one means the shape moved.
+    if (!/^[\d*]{6,}$/.test(cells[i + 1] ?? "")) return
     const date = isoDate(cells[i + 2])
     const amount = money(cells[i + 3])
     if (!date || amount === null || amount <= 0) return
