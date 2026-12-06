@@ -241,6 +241,15 @@ test("an E.SUN daily notice must list as many entries as it says", () => {
     )
   ).toEqual([1000, -20])
   expect(parse("網路銀行每日帳務訊息通知", html(3), "<f@test>")).toBeNull()
+  // A blank account cell is a shape this parser does not know.
+  expect(
+    parse(
+      "網路銀行每日帳務訊息通知",
+      `<p>謹通知 您有 1 筆帳務通知</p>` +
+        table(entry("轉入", "1,000").map((c) => (c.includes("***") ? "" : c))),
+      "<f@test>"
+    )
+  ).toBeNull()
 })
 
 test("a SinoPac transfer and its fee are two rows; a failed one is none", () => {
