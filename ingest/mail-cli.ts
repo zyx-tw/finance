@@ -277,6 +277,8 @@ for (const m of found) {
     }
     // One unreadable copy or mail costs that mail one try, not the run.
     const seen = state.messages[m.id]
+    // Already imported, or given up on and reported: leave it so, or it would be posted or reported again.
+    if (seen?.status === "done" || seen?.status === "failed") continue
     const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
     state.messages[m.id] = {
       status: attempts >= TRIES ? "failed" : "retry",

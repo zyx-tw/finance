@@ -255,7 +255,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       const live = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
       // A row a batch still in place sent again moves to that batch instead of going.
       for (const { id } of db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]) {
-        const claim = db.query(`${live} and u.kind = 'claim' and u.key = ? order by u.seq desc limit 1`).get(String(id)) as { batch: string } | null
+        const claim = db.query(`${live} and u.kind = 'claim' and u.key = ? and u.batch != ? order by u.seq desc limit 1`).get(String(id), batch) as { batch: string } | null
         if (claim) {
           db.query("update transactions set batch = ? where id = ?").run(claim.batch, id)
           result.handed++
@@ -264,20 +264,30 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       const gone = new Set((db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]).map(r => r.id))
       result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
-      // Each value this batch wrote, once, by its last write.
-      const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' group by kind, key").all(batch) as { kind: string; key: string; seq: number }[]
+      // Each value this batch wrote, once, by its last write; accounts last, once nothing of this batch uses them.
+      const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' and void = 0 group by kind, key order by kind = 'account', seq desc").all(batch) as { kind: string; key: string; seq: number }[]
       for (const { kind, key, seq } of mine) {
         if (kind === "row" && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step
         // A batch still in place wrote this value later: the value is its, not ours.
-        if (db.query(`${live} and u.kind = ? and u.key = ? and u.seq > ?`).get(kind, key, seq)) continue
+        if (db.query(`${live} and u.kind = ? and u.key = ? and u.seq > ?`).get(kind, key, seq)) {
+          result.kept++
+          continue
+        }
         if (!same(READ[kind](key), last.after)) {
           result.kept++
           continue
         }
         const earlier = db.query(`${live} and u.kind = ? and u.key = ? and u.seq < ? order by u.seq desc limit 1`).get(kind, key, seq) as Step | null
-        const first = db.query("select before from batch_undo where kind = ? and key = ? order by seq limit 1").get(kind, key) as { before: string | null }
-        const value = earlier ? earlier.after : first.before
+        // No batch in place wrote it before: walk back through the reverted writes this one followed
+        // directly, and stop where the value changed outside any import (a hand edit, the model).
+        let from = last
+        for (;;) {
+          const prev = db.query("select * from batch_undo where kind = ? and key = ? and seq < ? order by seq desc limit 1").get(kind, key, from.seq) as Step | null
+          if (!prev || prev.after !== from.before) break
+          from = prev
+        }
+        const value = earlier ? earlier.after : from.before
         if (write(kind, key, value === null ? null : JSON.parse(value))) result.restored++
         else result.kept++
       }

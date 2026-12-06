@@ -23,6 +23,8 @@ test("From must hold exactly one mailbox, read from its angle brackets", () => {
     "info.esunbank.com"
   )
   expect(fromDomain("a@x.test, b@y.test")).toBeNull()
+  expect(fromDomain("a@evil.test, <service@info.esunbank.com>")).toBeNull()
+  expect(fromDomain("(x <service@info.esunbank.com>")).toBeNull()
   expect(fromDomain(undefined)).toBeNull()
 })
 
@@ -102,6 +104,27 @@ test("a result lower down, a failed DMARC or another domain is not", () => {
       ])
     )
   ).toEqual({ ok: false, reason: "dmarc" })
+  // A pass hidden in a nested comment.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace(
+          "spf=pass (sender IP is 192.0.2.1)",
+          "spf=fail ((x); dmarc=pass header.from=info.esunbank.com )"
+        ).replace(";dmarc=pass", ";dmarc=fail"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dmarc" })
+  // An unbalanced comment does not parse.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace("spf=pass (sender IP is 192.0.2.1)", "spf=pass (x"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "malformed" })
   // A bare CR inside the top header must not drop it and let a lower one count.
   expect(
     verifyOutlookCopy(

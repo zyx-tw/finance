@@ -34,11 +34,19 @@ export function headers(raw: string): { name: string; value: string }[] | null {
   return out
 }
 
-/** RFC 8601 comments "(...)" and quoted strings out, so text inside them cannot pose as a result. */
-const bare = (value: string) =>
-  value
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/\((?:[^()\\]|\\.)*\)/g, " ")
+/**
+ * RFC 8601 comments "(...)", nested ones too, and quoted strings out, so text
+ * inside them cannot pose as a result. A parenthesis or quote left over means
+ * the value does not parse: null.
+ */
+export function bare(value: string): string | null {
+  let out = value.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+  for (let before = ""; before !== out;) {
+    before = out
+    out = out.replace(/\((?:[^()\\]|\\.)*\)/g, " ")
+  }
+  return /[()"]/.test(out.replace(/""/g, "")) ? null : out
+}
 
 /**
  * The domain of the one mailbox in a From header, or null when there is not
@@ -48,13 +56,11 @@ const bare = (value: string) =>
 export function fromDomain(from: string | undefined): string | null {
   if (!from) return null
   const plain = bare(from)
+  // A comma outside quotes separates mailboxes: more than one is not a sender.
+  if (plain === null || plain.includes(",")) return null
   const angled = plain.match(/<[^<>]*>/g) ?? []
   if (angled.length > 1) return null
-  const spec = angled.length
-    ? angled[0]!.slice(1, -1)
-    : plain.includes(",")
-      ? ""
-      : plain
+  const spec = angled.length ? angled[0]!.slice(1, -1) : plain
   const m = /^\s*[^\s@<>"(),;:]+@([a-z0-9.-]+)\s*$/i.exec(spec)
   return m ? m[1].replace(/\.$/, "").toLowerCase() : null
 }
@@ -78,7 +84,9 @@ export function verifyOutlookCopy(raw: string): Verdict {
   if (!domain) return { ok: false, reason: "from" }
   if (!isBank(domain)) return { ok: false, reason: "not-a-bank" }
   const found = all.find((h) => h.name === "authentication-results")
-  const top = found && { ...found, value: bare(found.value) }
+  const value = found && bare(found.value)
+  if (found && value === null) return { ok: false, reason: "malformed" }
+  const top = found && value != null ? { ...found, value } : undefined
   // The receiver's id is the header's first word, exactly; "mx.microsoft.com.other.test" is someone else.
   if (!top || !/^mx\.microsoft\.com(\s+\d+)?\s*;/i.test(top.value))
     return { ok: false, reason: "no-receiver-result" }
