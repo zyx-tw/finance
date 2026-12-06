@@ -522,6 +522,19 @@ describe("revert keeps pairs and claims straight", () => {
     expect(await kindOf("2026-08", "card", 1405)).toBe(alone)
   })
 
+  test("a pair a later import superseded does not hold a deposit as a transfer", async () => {
+    await send({ batch: "s-1", transactions: [{ account: "card", date: "2026-07-22", amount: 1406, description: "跨行轉入 1" }] })
+    const alone = await kindOf("2026-07", "card", 1406)
+    await send({ batch: "s-2", transactions: [{ account: "bank", date: "2026-07-22", amount: -1406, description: "行銀跨轉 1" }] })
+    await send({ batch: "s-3", transactions: [{ account: "bank", date: "2026-07-21", amount: -1406, description: "行銀跨轉 2" }] })
+    await send({ batch: "s-4", transactions: [{ account: "card", date: "2026-07-21", amount: 1406, description: "跨行轉入 2" }] })
+    await revert("s-2")
+    // One withdrawal is left: it pairs with one deposit, and the other deposit stands alone.
+    const kinds = (await month("2026-07")).filter(t => Math.abs(t.amount) === 1406).map(t => t.kind)
+    expect(kinds.filter(k => k === "transfer").length).toBe(2)
+    expect(kinds).toContain(alone!)
+  })
+
   test("the same id with other values is a conflict, not a claim (#38)", async () => {
     await send({ batch: "k-a", transactions: [{ account: "bank", date: "2026-09-20", amount: -100, description: "衝突測試", external_id: "k-1" }] })
     expect(await body(send({ batch: "k-b", transactions: [{ account: "bank", date: "2026-09-20", amount: -20, description: "衝突測試", external_id: "k-1" }] }))).toMatchObject({ conflicts: 1, duplicates: 0 })

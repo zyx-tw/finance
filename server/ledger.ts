@@ -344,7 +344,13 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       }
       /** The live pair step of another row still there that names this row as its partner, if any. */
       const pairedElsewhere = (id: number) =>
-        (db.query(`${live} and u.kind = 'row' and u.partner = ? order by u.seq desc`).all(id) as Step[]).find(s => !gone.has(Number(s.key)) && same(READ.row(s.key), s.after))
+        (db.query(`${live} and u.kind = 'row' and u.partner = ? order by u.seq desc`).all(id) as Step[]).find(
+          s =>
+            !gone.has(Number(s.key)) &&
+            same(READ.row(s.key), s.after) &&
+            // A later import paired the other row with a third row: this step is history, not the pair.
+            !db.query(`${live} and u.kind = 'row' and u.seq > ? and ((u.key = ? and u.partner != ?) or (u.partner = ? and u.key != ?))`).get(s.seq, s.key, id, Number(s.key), String(id)),
+        )
       const gone = new Set((db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]).map(r => r.id))
       result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
