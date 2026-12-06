@@ -586,6 +586,18 @@ describe("provisional rows from bank notices", () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-11-28", amount: -1, description: "x", external_id: "notice:x:0" }] })).status).toBe(422)
   })
 
+  test("a notice row that comes back pairs again with a transfer still in place", async () => {
+    const dec = async () => ((await body(req("/api/v1/transactions?month=2026-12"))) as { account_id: string; amount: number; kind: string }[]).filter(t => Math.abs(t.amount) === 1313).map(t => [t.account_id, t.kind]).sort()
+    await send({ batch: "pr-bank", transactions: [{ account: "bank", date: "2026-12-21", amount: -1313, description: "行銀跨轉" }] })
+    await statement("pr-s", [{ date: "2026-12-22", amount: 1313, description: "跨行轉入" }])
+    await notice("pr-n", "2026-12-21", 1313, "跨行轉入")
+    await revert("pr-s")
+    expect(await dec()).toEqual([["bank", "transfer"], ["card", "transfer"]])
+    // Taking back the bank side now unpairs the notice row.
+    await revert("pr-bank")
+    expect(await dec()).toEqual([["card", "expense"]])
+  })
+
   test("provisional must be a boolean", async () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
   })

@@ -32,11 +32,16 @@ const decode = (s: string) =>
       : (ENTITIES[e.toLowerCase()] ?? all)
   )
 
-/** The text of every table cell, in order, whitespace collapsed; empty cells dropped. */
+/**
+ * The text of every table cell, in order, whitespace collapsed. An empty cell
+ * stays an empty string, so a missing value never lets the next cell take its
+ * place; text after the last cell (a footer, a greeting) is no cell.
+ */
 export function cellsOf(html: string): string[] {
   return html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>|<!--[\s\S]*?-->/gi, "")
     .split(/<\/t[dh]>/i)
+    .slice(0, -1)
     .map((part) => {
       // A cell's own text is what follows its last opening <td> or <th>.
       const open = part.search(/<t[dh][\s>][^<]*(?:<(?!\/?t[dh][\s>])[^<]*)*$/i)
@@ -45,7 +50,6 @@ export function cellsOf(html: string): string[] {
         .replace(/[\s\u3000\u00a0]+/g, " ")
         .trim()
     })
-    .filter(Boolean)
 }
 
 const money = (s: string | undefined) => {
@@ -68,6 +72,8 @@ const after = (cells: string[], label: string) => {
 const id = (messageId: string, n: number) =>
   `notice:${createHash("sha256").update(messageId).digest("hex").slice(0, 24)}:${n}`
 
+const AMOUNT_HEADERS = ["消費金額", "商店名稱", "消費類別", "備註"]
+
 /** Cathay card: one or more authorizations, each "date, time, region ... NT$amount, merchant". */
 function cathayCharges(cells: string[], messageId: string): Notice | null {
   const start = cells.findIndex((c) => /^卡號後4碼：/.test(c))
@@ -80,14 +86,22 @@ function cathayCharges(cells: string[], messageId: string): Notice | null {
     )
       continue
     const date = isoDate(cells[i])
-    const at = cells.findIndex((c, j) => j > i && /^NT\$/.test(c))
-    const amount = money(cells[at])
+    // Date, time, region, the 4 amount headers, then the amount and the merchant: nothing else counts.
+    const at = i + 7
+    const amount =
+      AMOUNT_HEADERS.every((h, k) => cells[i + 3 + k] === h) &&
+      /^NT\$/.test(cells[at] ?? "")
+        ? money(cells[at])
+        : null
+    // The bank names only merchants it has a contract with; for the others the cell is empty
+    // and the row says so, with the bank's own category, rather than taking another cell.
     const merchant = cells[at + 1]
+    const kind = cells[at + 2]
     if (
       !date ||
-      at < 0 ||
       amount === null ||
-      !merchant ||
+      amount <= 0 ||
+      merchant === undefined ||
       merchant === "商店名稱"
     )
       return null
@@ -95,7 +109,7 @@ function cathayCharges(cells: string[], messageId: string): Notice | null {
       account: "cathay-card",
       date,
       amount: -amount,
-      description: merchant,
+      description: merchant || `國泰刷卡 ${kind || "未具名商店"}`.trim(),
       external_id: id(messageId, rows.length),
     })
     i = at
@@ -143,7 +157,8 @@ function taishinLink(cells: string[], messageId: string): Notice | null {
   const last4 = /\*+(\d{4})$/.exec(after(cells, "實體帳號") ?? "")?.[1]
   if (!date || amount === null || amount <= 0 || !partner || !note || !last4)
     return null
-  const sign = note === "扣款" ? -1 : /退款|退回/.test(note) ? 1 : 0
+  // Only the notes this mail is known to carry; anything else (a failed refund) is no row.
+  const sign = note === "扣款" ? -1 : note === "退款" || note === "退回" ? 1 : 0
   if (!sign) return null
   return {
     parser: "taishin-link",
@@ -152,7 +167,7 @@ function taishinLink(cells: string[], messageId: string): Notice | null {
         account: `taishin-${last4}`,
         date,
         amount: sign * amount,
-        description: `${partner}${note}`,
+        description: `${partner}${sign < 0 ? "扣款" : "退款"}`,
         external_id: id(messageId, 0),
       },
     ],
@@ -200,6 +215,9 @@ function sinopacTransfer(cells: string[], messageId: string): Notice | null {
   const amount = money(after(cells, "轉出金額"))
   const fee = money(after(cells, "手續費"))
   const to = after(cells, "收款對象")
+  const currency = after(cells, "幣別")
+  if (currency !== undefined && !/^(新臺幣|台幣|TWD)$/.test(currency))
+    return null
   if (!date || amount === null || amount <= 0 || fee === null || fee < 0 || !to)
     return null
   const rows: NoticeRow[] = [
@@ -222,8 +240,22 @@ function sinopacTransfer(cells: string[], messageId: string): Notice | null {
   return { parser: "sinopac-transfer", rows }
 }
 
-/** The rows of one notice, by its subject; null when it is not a known notice or its shape is off. */
+/** Which bank sends each kind of notice: a notice from another bank's domain is not read as this one. */
+const FROM = {
+  cathay: ["cathaybk.com.tw"],
+  taishin: ["taishinbank.com.tw"],
+  esun: ["esunbank.com"],
+  sinopac: ["sinopac.com", "banksinopac.com.tw"],
+}
+const sentBy = (domain: string, bank: keyof typeof FROM) =>
+  FROM[bank].some((d) => domain === d || domain.endsWith(`.${d}`))
+
+/**
+ * The rows of one notice, by the verified sender's domain and the subject;
+ * null when it is not a known notice or its shape is off.
+ */
 export function parseNotice(
+  domain: string,
   subject: string,
   html: string,
   messageId: string
@@ -234,12 +266,15 @@ export function parseNotice(
       .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "")
       .replace(/<[^>]+>/g, " ")
   ).replace(/[\s\u3000\u00a0]+/g, " ")
-  if (/消費彙整通知/.test(subject)) return cathayCharges(cells, messageId)
-  if (/繳款入帳彙整通知/.test(subject)) return cathayPayment(cells, messageId)
-  if (/Account Link交易扣款成功/.test(subject))
+  if (sentBy(domain, "cathay")) {
+    if (/消費彙整通知/.test(subject)) return cathayCharges(cells, messageId)
+    if (/繳款入帳彙整通知/.test(subject)) return cathayPayment(cells, messageId)
+  }
+  if (sentBy(domain, "taishin") && /Account Link交易扣款成功/.test(subject))
     return taishinLink(cells, messageId)
-  if (/每日帳務訊息通知/.test(subject)) return esunDaily(cells, text, messageId)
-  if (/DAWHO交易即時訊息通知/.test(subject))
+  if (sentBy(domain, "esun") && /每日帳務訊息通知/.test(subject))
+    return esunDaily(cells, text, messageId)
+  if (sentBy(domain, "sinopac") && /DAWHO交易即時訊息通知/.test(subject))
     return sinopacTransfer(cells, messageId)
   return null
 }

@@ -220,12 +220,14 @@ async function handle(m: Found) {
     )
   // Read the copies the bank sent to Outlook: only those carry Microsoft's own check of the sender.
   let raw: string | null = null
+  let sender = ""
   let reason = "no-outlook-copy"
   for (const c of copies.filter((c) => c.account === "outlook")) {
     const text = satchel("show", c.sha).toString("latin1")
     const verdict = verifyOutlookCopy(text)
     if (verdict.ok) {
       raw = text
+      sender = verdict.domain
       break
     }
     reason = verdict.reason
@@ -275,6 +277,7 @@ async function handle(m: Found) {
   if (kind === "notice") {
     // A notice becomes provisional rows at once; the bank's statement replaces them later.
     const notice = parseNotice(
+      sender,
       verified.subject ?? "",
       verified.html ?? "",
       m.id

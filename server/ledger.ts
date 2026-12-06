@@ -328,6 +328,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
       // Notice rows come back when what settled them goes: this batch's statement rows took their place,
       // or a statement row of this batch stood for a notice another batch sent.
+      let back = 0
       const reinsert = (row: Record<string, unknown>) => {
         if (!db.query("select 1 from batches where id = ? and reverted_at is null").get(row.batch as string)) return
         if (db.query("select 1 from transactions where account_id = ? and external_id = ?").get(row.account_id as string, row.external_id as string)) return
@@ -337,6 +338,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const id = row.id === undefined ? ["(select max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1)"] : []
         db.query(`insert into transactions (${[...(id.length ? ["id"] : []), ...columns].join(", ")}) values (${[...id, ...columns.map(() => "?")].join(", ")})`).run(...values)
         result.restored++
+        back++
         // A transfer whose other side went while the row was away stands alone again.
         if (row.id !== undefined && row.kind === "transfer") {
           const pair = db.query("select before, partner from batch_undo where kind = 'row' and key = ? and partner is not null order by seq desc limit 1").get(String(row.id)) as { before: string | null; partner: number } | null
@@ -401,6 +403,13 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           result.unpaired++
         }
       }
+      // A notice row that came back pairs as a transfer as if the reverted batch had never been: each side
+      // is written down under its own batch, so taking back either side undoes the pair.
+      if (back)
+        pairTransfers((row, partner) => {
+          const owner = row.batch ?? (db.query("select batch from transactions where id = ?").get(partner) as { batch: string | null } | null)?.batch
+          if (owner) db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(owner, String(row.id), JSON.stringify(filed(row)), JSON.stringify({ kind: "transfer", category: null, category_source: null }), partner)
+        })
     })()
     return result
   }
