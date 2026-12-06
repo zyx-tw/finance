@@ -104,7 +104,6 @@ const count = {
   duplicates: 0,
   skipped: 0,
   notices: 0,
-  provisional: 0,
   settled: 0,
   replaced: 0,
   unmatched: 0,
@@ -289,7 +288,6 @@ async function handle(m: Found) {
     const result = await post({
       rows: notice.rows.map((r) => ({ ...r, provisional: true })),
     })
-    count.provisional += result.status === 200 ? (result.inserted ?? 0) : 0
     const end = outcome(result)
     mark(end.status, kind, end.reason)
     return

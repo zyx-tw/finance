@@ -31,6 +31,9 @@ const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "descri
 /** A provisional row and a statement row are one transaction when the account and amount agree within this many days. */
 const SETTLE_DAYS = 3
 
+/** The journal key of a notice by its account and id: a settled notice may never have had a row id. */
+const noticeKey = (account: string, externalId: string) => `notice:${account}|${externalId}`
+
 /** How a row is filed: what a revert puts back. */
 type Filed = { kind: string; category: string | null; category_source: string | null }
 const filed = (row: Filed): Filed => ({ kind: row.kind, category: row.category, category_source: row.category_source })
@@ -161,7 +164,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       // The statement row nearest in time that stands for no notice yet.
       const near = `abs(julianday(date) - julianday(?1)) <= ${SETTLE_DAYS} order by abs(julianday(date) - julianday(?1)), id limit 1`
       const freeOfficial = db.query(`select id from transactions where account_id = ?2 and amount = ?3 and provisional = 0 and id not in (select official from settled) and ${near}`)
-      const openNotice = db.query(`select * from transactions where account_id = ?2 and amount = ?3 and provisional = 1 and ${near}`)
+      // Only a notice dated within the statement's own rows: a later purchase waits for the next statement.
+      const openNotice = db.query(`select * from transactions where account_id = ?2 and amount = ?3 and provisional = 1 and date <= ?4 and ${near}`)
       const settle = db.query("insert into settled (account_id, external_id, official, batch, row) values (?, ?, ?, ?, ?)")
       const officials: { id: number; account: string; date: string; amount: number }[] = []
       const spans = new Map<string, { from: string; to: string }>()
@@ -183,8 +187,11 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const posted = t.posted_date == null ? null : date(t.posted_date, `transactions[${i}].posted_date`)
         if (provisional) {
           // A notice a statement row already stands for: sent before, or the statement came first.
-          if (db.query("select 1 from settled where account_id = ? and external_id = ?").get(account, externalId)) {
+          const known = db.query("select json_extract(row, '$.batch') as batch from settled where account_id = ? and external_id = ?").get(account, externalId) as { batch: string } | null
+          if (known) {
             result.duplicates++
+            // This batch sent the notice too: if the batch that sent it first is taken back, the notice stays with this one.
+            if (known.batch !== batch) undo("claim", noticeKey(account, externalId), null, { batch })
             continue
           }
           const found = db.query("select 1 from transactions where account_id = ? and external_id = ?").get(account, externalId)
@@ -214,7 +221,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       }
       // A statement row stands for the nearest notice row of its account and amount: the notice row goes.
       for (const o of officials) {
-        const p = openNotice.get(o.date, o.account, o.amount) as (Tx & { external_id: string; batch: string | null }) | null
+        const p = openNotice.get(o.date, o.account, o.amount, spans.get(o.account)!.to) as (Tx & { external_id: string; batch: string | null }) | null
         if (!p) continue
         // A choice made by hand on the notice row holds for the statement row.
         if (p.category_source === "user") db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
@@ -323,6 +330,22 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const id = row.id === undefined ? ["(select max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1)"] : []
         db.query(`insert into transactions (${[...(id.length ? ["id"] : []), ...columns].join(", ")}) values (${[...id, ...columns.map(() => "?")].join(", ")})`).run(...values)
         result.restored++
+        // A transfer whose other side went while the row was away stands alone again.
+        if (row.id !== undefined && row.kind === "transfer") {
+          const pair = db.query("select before, partner from batch_undo where kind = 'row' and key = ? and partner is not null order by seq desc limit 1").get(String(row.id)) as { before: string | null; partner: number } | null
+          if (pair?.before && !db.query("select 1 from transactions where id = ?").get(pair.partner)) {
+            const back = JSON.parse(pair.before) as Filed
+            db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, row.id as number)
+          }
+        }
+      }
+      // A notice another batch still in place sent too stays with that batch.
+      for (const s of db.query("select account_id, external_id, batch, row from settled where json_extract(row, '$.batch') = ?").all(batch) as { account_id: string; external_id: string; batch: string; row: string }[]) {
+        const row = JSON.parse(s.row) as Record<string, unknown>
+        const keys = [noticeKey(s.account_id, s.external_id), ...(row.id === undefined ? [] : [String(row.id)])]
+        const claim = db.query(`${live} and u.kind = 'claim' and u.batch != ? and u.key in (${keys.map(() => "?").join(", ")}) order by u.seq desc limit 1`).get(batch, ...keys) as { batch: string } | null
+        if (!claim) continue
+        db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
       db.query("update settled set batch = (select t.batch from transactions t where t.id = settled.official) where batch = ? and json_extract(row, '$.id') is not null and official in (select id from transactions)").run(batch)

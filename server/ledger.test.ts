@@ -517,6 +517,49 @@ describe("provisional rows from bank notices", () => {
     expect(((await body(req("/api/v1/transactions?month=2026-12"))) as { amount: number; provisional: boolean }[]).find(t => t.amount === 1305)?.provisional).toBe(true)
   })
 
+  test("a notice another batch sent too survives its first batch, in every order", async () => {
+    // Notice, the same notice again, then the statement; the first notice batch goes, then the statement.
+    await notice("pn-f1", "2026-11-02", -1306, "暫記商店戊")
+    await body(send({ batch: "pn-f2", transactions: [{ account: "card", date: "2026-11-02", amount: -1306, description: "暫記商店戊", external_id: "notice:pn-f1:0", provisional: true }] }))
+    await statement("ps-f", [{ date: "2026-11-03", amount: -1306, description: "暫記商店戊" }])
+    await revert("pn-f1")
+    await revert("ps-f")
+    expect((await rows("暫記商店戊")).map(r => r.provisional)).toEqual([true])
+    await revert("pn-f2")
+    expect(await rows("暫記商店戊")).toEqual([])
+    // Statement first, the notice settled, then sent again by another batch.
+    await statement("ps-g", [{ date: "2026-11-05", amount: -1307, description: "暫記商店己" }])
+    await notice("pn-g1", "2026-11-05", -1307, "暫記商店己")
+    await body(send({ batch: "pn-g2", transactions: [{ account: "card", date: "2026-11-05", amount: -1307, description: "暫記商店己", external_id: "notice:pn-g1:0", provisional: true }] }))
+    await revert("pn-g1")
+    await revert("ps-g")
+    expect((await rows("暫記商店己")).map(r => r.provisional)).toEqual([true])
+    await revert("pn-g2")
+    expect(await rows("暫記商店己")).toEqual([])
+    // Notice, statement, then the notice again.
+    await notice("pn-h1", "2026-11-07", -1308, "暫記商店庚")
+    await statement("ps-h", [{ date: "2026-11-07", amount: -1308, description: "暫記商店庚" }])
+    await body(send({ batch: "pn-h2", transactions: [{ account: "card", date: "2026-11-07", amount: -1308, description: "暫記商店庚", external_id: "notice:pn-h1:0", provisional: true }] }))
+    await revert("pn-h1")
+    await revert("ps-h")
+    expect((await rows("暫記商店庚")).map(r => r.provisional)).toEqual([true])
+  })
+
+  test("a notice row that comes back after its transfer partner went is no transfer", async () => {
+    const card = async () => ((await body(req("/api/v1/transactions?month=2026-11"))) as { account_id: string; amount: number; kind: string }[]).find(t => t.account_id === "card" && t.amount === 1309)
+    await send({ batch: "pt-bank", transactions: [{ account: "bank", date: "2026-11-15", amount: -1309, description: "行銀跨轉" }] })
+    await notice("pt-n", "2026-11-15", 1309, "跨行轉入")
+    await statement("pt-s", [{ date: "2026-11-16", amount: 1309, description: "跨行轉入" }])
+    await revert("pt-bank")
+    await revert("pt-s")
+    expect(await card()).toMatchObject({ kind: "expense" })
+  })
+
+  test("a statement row does not take a notice dated after the statement's rows", async () => {
+    await notice("pn-i", "2026-11-22", -1310, "暫記商店辛")
+    expect(await statement("ps-i", [{ date: "2026-11-20", amount: -1310, description: "暫記商店辛" }])).toMatchObject({ replaced: 0 })
+  })
+
   test("provisional must be a boolean", async () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
   })
