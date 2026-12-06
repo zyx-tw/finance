@@ -65,7 +65,7 @@ deploy/kilo/install.sh                                   # checkout, unit, drop-
 bun ingest/mail-cli.ts --since 2026-09-01 --dry-run      # counts only, posts nothing
 ```
 
-It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. Statement PDFs go to `/api/v1/statements`; notices (Cathay card charges and payments, Taishin Account Link, E.SUN daily, SinoPac DAWHO) become provisional rows through `/api/v1/import`. Each run posts under one batch named `mail-<time>`. Mail it cannot import, and notice rows a statement left unmatched, go to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
+It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. One exception: a bank on the list that publishes no DMARC record (Taishin) gets `dmarc=bestguesspass` from Microsoft, and its mail counts only when the same result has `dkim=pass` for the From domain or a listed bank domain it sits under. Statement PDFs go to `/api/v1/statements`; notices (Cathay card charges and payments, Taishin Account Link, E.SUN daily, SinoPac DAWHO) become provisional rows through `/api/v1/import`. Each run posts under one batch named `mail-<time>`. Mail it cannot import, and notice rows a statement left unmatched, go to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
 
 ## API
 
