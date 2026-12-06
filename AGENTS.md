@@ -10,6 +10,7 @@
 ## Rules
 
 - Money is an integer in cents in the database and a plain number in the API. A negative amount left the account. A card's debt is a negative balance.
+- A provisional row (`provisional = 1`, from a bank's notice) counts like any other. `importAll` replaces it with the statement's row and records the pair in `settled`, which `revert` reads to bring either side back.
 - An import is safe to repeat. Never insert a transaction outside `importAll`. Every import is a batch: whatever `importAll` changes outside its own rows is written to `batch_undo` first, so `revert` can put it back.
 - A parser reports the statement's own total beside the sum of its rows. The CLI does not post a statement whose totals differ. Add a parser only with that check.
 - Real statements and their text never go in git. Tests use made-up statements.

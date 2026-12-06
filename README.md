@@ -18,6 +18,7 @@ You send it your statements. It shows your net worth, where each month's money w
 - **No review**: every row counts the moment it is imported. Money sent to someone else's account is spending; a row nothing can place is Income or Other by its sign. The built-in rules and Claude give it a category or mark it a transfer; change one row and the merchant's other rows follow. Claude sees the merchant name, one description, whether money came in or went out and the kind of account, with account numbers, dates and amounts scrubbed out.
 - **Batches**: every import is one batch, and one call takes a whole batch back: its rows go, and the balances, statements and transfers it changed return to what they were.
 - **Bank mail**: on kilo, a runner reads bank mail from the local satchel archive after each sync and posts the statement PDFs. It trusts only mail that Microsoft checked on arrival.
+- **Provisional rows**: a bank's notice of a charge or a transfer counts at once, marked provisional in the app. The statement's row for the same account and amount within 3 days replaces it; a notice row the statement does not cover stays and is counted.
 - **MCP**: 9 tools at `/mcp` for an agent to read the ledger, import into it and revert an import.
 
 ## Quick start
@@ -53,6 +54,8 @@ Any other source posts JSON to `/api/v1/import`:
 
 A negative amount left the account. A card's debt is a negative balance. Dates are `YYYY-MM-DD`. Add `"batch": "<name>"` to name the import; without it the server names it, and every answer returns the name.
 
+A transaction with `"provisional": true` comes from a bank's notice and needs an `external_id`. A statement row of the same account and amount within 3 days replaces it (`replaced`); a notice whose statement row is already in is not added (`settled`). `unmatched` counts the notice rows left in the dates a statement covers, except its last 5 days. Reverting either side brings the other back as it was.
+
 ### Bank mail
 
 `ingest/mail-cli.ts` runs on kilo after each satchel sync and never connects to a mail server:
@@ -62,7 +65,7 @@ deploy/kilo/install.sh                                   # checkout, unit, drop-
 bun ingest/mail-cli.ts --since 2026-09-01 --dry-run      # counts only, posts nothing
 ```
 
-It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. Each run posts under one batch named `mail-<time>`. Mail it cannot import goes to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
+It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. Statement PDFs go to `/api/v1/statements`; notices (Cathay card charges and payments, Taishin Account Link, E.SUN daily, SinoPac DAWHO) become provisional rows through `/api/v1/import`. Each run posts under one batch named `mail-<time>`. Mail it cannot import, and notice rows a statement left unmatched, go to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
 
 ## API
 

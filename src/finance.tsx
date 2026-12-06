@@ -359,7 +359,10 @@ function Transactions({ summary, onMonth, onChange }: { summary: Summary; onMont
             <TableRow key={row.id}>
               <TableCell className="hidden text-muted-foreground tabular-nums sm:table-cell">{row.date}</TableCell>
               <TableCell className="w-full max-w-0" title={row.description}>
-                <span className="block truncate">{row.merchant}</span>
+                <span className="block truncate">
+                  {row.provisional && <span className="mr-1.5 text-caption text-muted-foreground">暫記</span>}
+                  {row.merchant}
+                </span>
                 {/* On a phone the date and amount sit under the name. */}
                 <span className="block truncate text-caption text-muted-foreground tabular-nums sm:hidden">{row.date.slice(5)} {money(row.amount)}</span>
               </TableCell>

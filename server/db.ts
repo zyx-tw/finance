@@ -85,6 +85,21 @@ export function openDb(path: string) {
     create index if not exists batch_undo_partner on batch_undo(partner);
     -- tx_high_water: the highest transaction id ever handed out, so a revert never frees an id for reuse.
     create table if not exists meta (key text primary key, value integer not null);
+
+    -- A bank's notice of a transaction is filed at once as a provisional row; the statement's own row
+    -- stands for it later. settled is which statement row stands for which notice row: the notice row
+    -- as it was (row, JSON), and the batch that settled them, so a revert can bring the notice back.
+    create table if not exists settled (
+      account_id text not null,
+      external_id text not null,
+      official integer not null,
+      batch text not null references batches(id),
+      row text not null,
+      primary key (account_id, external_id)
+    );
+    -- One statement row stands for one notice.
+    create unique index if not exists settled_official on settled(official);
+    create index if not exists settled_batch on settled(batch);
   `)
   // Until 2026-11 a model's answer waited in a `suggestion` column for a person to accept it.
   // The model now files its answers itself: apply the ones still waiting, then drop the column.
@@ -102,6 +117,7 @@ export function openDb(path: string) {
     db.run("alter table transactions add column batch text")
     db.run("create index if not exists transactions_batch on transactions(batch)")
   }
+  if (!columns.some(c => c.name === "provisional")) db.run("alter table transactions add column provisional integer not null default 0")
   return db
 }
 
