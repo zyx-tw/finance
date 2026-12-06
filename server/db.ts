@@ -97,7 +97,8 @@ export function openDb(path: string) {
       row text not null,
       primary key (account_id, external_id)
     );
-    create index if not exists settled_official on settled(official);
+    -- One statement row stands for one notice.
+    create unique index if not exists settled_official on settled(official);
     create index if not exists settled_batch on settled(batch);
   `)
   // Until 2026-11 a model's answer waited in a `suggestion` column for a person to accept it.

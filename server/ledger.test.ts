@@ -560,6 +560,32 @@ describe("provisional rows from bank notices", () => {
     expect(await statement("ps-i", [{ date: "2026-11-20", amount: -1310, description: "暫記商店辛" }])).toMatchObject({ replaced: 0 })
   })
 
+  test("both sides of a transfer as notices, then each side's statement", async () => {
+    await body(send({ batch: "pb-n", transactions: [
+      { account: "bank", date: "2026-11-25", amount: -1311, description: "行銀跨轉", external_id: "notice:pb:0", provisional: true },
+      { account: "card", date: "2026-11-25", amount: 1311, description: "跨行轉入", external_id: "notice:pb:1", provisional: true },
+    ] }))
+    expect(await body(send({ batch: "pb-s1", transactions: [{ account: "bank", date: "2026-11-25", amount: -1311, description: "行銀跨轉" }] }))).toMatchObject({ replaced: 1 })
+    expect(await body(send({ batch: "pb-s2", transactions: [{ account: "card", date: "2026-11-26", amount: 1311, description: "跨行轉入" }] }))).toMatchObject({ replaced: 1 })
+    const both = ((await body(req("/api/v1/transactions?month=2026-11"))) as { amount: number; kind: string; provisional: boolean }[]).filter(t => Math.abs(t.amount) === 1311)
+    expect(both.map(t => [t.amount, t.kind, t.provisional]).sort()).toEqual([[-1311, "transfer", false], [1311, "transfer", false]])
+  })
+
+  test("one statement row stands for one notice, also within one payload", async () => {
+    await notice("pm-a", "2026-11-27", -1312, "暫記商店壬")
+    const sent = await body(send({ batch: "pm-b", transactions: [
+      { account: "card", date: "2026-11-27", amount: -1312, description: "暫記商店壬" },
+      { account: "card", date: "2026-11-27", amount: -1312, description: "暫記商店壬", external_id: "notice:pm-b:0", provisional: true },
+    ] }))
+    expect(sent.settled + sent.replaced).toBe(1)
+    expect((await rows("暫記商店壬")).length).toBe(2)
+  })
+
+  test("a notice id and a statement id never mix", async () => {
+    expect((await send({ transactions: [{ account: "card", date: "2026-11-28", amount: -1, description: "x", external_id: "plain", provisional: true }] })).status).toBe(422)
+    expect((await send({ transactions: [{ account: "card", date: "2026-11-28", amount: -1, description: "x", external_id: "notice:x:0" }] })).status).toBe(422)
+  })
+
   test("provisional must be a boolean", async () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
   })

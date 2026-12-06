@@ -192,12 +192,10 @@ function esunDaily(
  * SinoPac DAWHO: an outgoing transfer that succeeded, and its fee. The payee is
  * often a person: their name stays out of the row, so it never reaches the model.
  */
-function sinopacTransfer(
-  cells: string[],
-  text: string,
-  messageId: string
-): Notice | null {
-  if (!/交易成功/.test(text)) return null
+function sinopacTransfer(cells: string[], messageId: string): Notice | null {
+  // The status is the heading cell itself; the same words elsewhere (a footnote) do not count.
+  if (!cells.some((c) => /^永豐DAWHO即時轉帳通知\s*[–-]\s*交易成功$/.test(c)))
+    return null
   const date = isoDate(after(cells, "交易時間"))
   const amount = money(after(cells, "轉出金額"))
   const fee = money(after(cells, "手續費"))
@@ -242,6 +240,6 @@ export function parseNotice(
     return taishinLink(cells, messageId)
   if (/每日帳務訊息通知/.test(subject)) return esunDaily(cells, text, messageId)
   if (/DAWHO交易即時訊息通知/.test(subject))
-    return sinopacTransfer(cells, text, messageId)
+    return sinopacTransfer(cells, messageId)
   return null
 }

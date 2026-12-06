@@ -184,6 +184,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const category = kind === "transfer" ? null : kind === "fee" ? "Fees" : categorize(description)
         if (t.provisional !== undefined && typeof t.provisional !== "boolean") throw new HttpError(422, `transactions[${i}].provisional must be true or false`)
         const provisional = t.provisional === true
+        // A notice's id and a statement row's id never meet, so a statement row is never taken for a notice sent again.
+        if (provisional !== externalId.startsWith("notice:")) throw new HttpError(422, `transactions[${i}].external_id must start with "notice:" exactly when the row is provisional`)
         const posted = t.posted_date == null ? null : date(t.posted_date, `transactions[${i}].posted_date`)
         if (provisional) {
           // A notice a statement row already stands for: sent before, or the statement came first.
@@ -221,6 +223,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       }
       // A statement row stands for the nearest notice row of its account and amount: the notice row goes.
       for (const o of officials) {
+        // A notice later in the same payload may have settled with this row already: one notice each.
+        if (db.query("select 1 from settled where official = ?").get(o.id)) continue
         const p = openNotice.get(o.date, o.account, o.amount, spans.get(o.account)!.to) as (Tx & { external_id: string; batch: string | null }) | null
         if (!p) continue
         // A choice made by hand on the notice row holds for the statement row.
@@ -228,7 +232,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         // A row paired with the notice row stands alone again, so it can pair with the statement row.
         for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
           if (Number(step.key) === p.id || !step.before) continue
-          const now = filed(db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)) as Filed)
+          // The partner may be a notice row a statement took the place of already.
+          const current = db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)) as Filed | null
+          if (!current) continue
+          const now = filed(current)
           if (JSON.stringify(now) !== step.after) continue
           const back = JSON.parse(step.before) as Filed
           db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))

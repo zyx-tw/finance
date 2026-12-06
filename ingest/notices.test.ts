@@ -189,7 +189,7 @@ test("a SinoPac transfer and its fee are two rows; a failed one is none", () => 
   ]
   const n = parseNotice(
     "DAWHO交易即時訊息通知--銀行交易",
-    "<p>交易成功!</p>" + table(cells),
+    table(["永豐DAWHO即時轉帳通知 – 交易成功", ...cells]),
     "<g@test>"
   )!
   expect(n.rows.map((r) => [r.account, r.amount, r.description])).toEqual([
@@ -199,7 +199,20 @@ test("a SinoPac transfer and its fee are two rows; a failed one is none", () => 
   expect(
     parseNotice(
       "DAWHO交易即時訊息通知--銀行交易",
-      "<p>交易失敗</p>" + table(cells),
+      table(["永豐DAWHO即時轉帳通知 – 交易失敗", ...cells]),
+      "<g@test>"
+    )
+  ).toBeNull()
+  // Success named only in a footnote is not success.
+  expect(
+    parseNotice(
+      "DAWHO交易即時訊息通知--銀行交易",
+      table([
+        "永豐DAWHO即時轉帳通知 – 交易失敗",
+        ...cells,
+        "注意事項",
+        "交易成功才會扣款",
+      ]),
       "<g@test>"
     )
   ).toBeNull()
