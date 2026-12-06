@@ -32,6 +32,8 @@ type Entry = {
   attempts: number
   at: string
   told?: boolean
+  /** The archived copies when it was last read. */
+  copies?: string
 }
 type State = { messages: Record<string, Entry> }
 
@@ -125,35 +127,54 @@ async function post(pdf: Uint8Array) {
   return { status: res?.status ?? 0, ...body }
 }
 
-for (const m of found) {
+/** The token was refused: nothing in this run can be imported, and no mail is to blame. */
+class Refused extends Error {}
+
+async function handle(m: Found) {
+  const copies = JSON.parse(
+    satchel("where", m.id, "--json").toString()
+  ) as Copy[]
+  // What the archive holds for this mail; a new copy (Outlook's arriving late) is worth another look.
+  const held = copies
+    .map((c) => `${c.account}/${c.sha}`)
+    .sort()
+    .join(",")
   const seen = state.messages[m.id]
-  if (seen?.status === "done" || seen?.status === "failed") continue
-  const attempts = (seen?.attempts ?? 0) + 1
+  if (seen?.status === "done") return
+  if (
+    seen?.status === "failed" &&
+    !(seen.reason?.startsWith("unverified") && seen.copies !== held)
+  )
+    return
+  const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
   const mark = (status: Entry["status"], kind: string, reason?: string) => {
+    const final = status === "retry" && attempts >= TRIES ? "failed" : status
     state.messages[m.id] = {
-      status: status === "retry" && attempts >= TRIES ? "failed" : status,
+      status: final,
       kind,
       reason,
       attempts,
       at: now.toISOString(),
+      copies: held,
     }
-    if (state.messages[m.id].status === "failed") {
+    if (final === "failed") {
       count.failed++
       const key = `${kind} ${(reason ?? "").split(":").slice(0, 2).join(":")}`
       reasons[key] = (reasons[key] ?? 0) + 1
       note(m.id, kind, reason ?? "")
     }
-    if (status === "retry" && attempts < TRIES) count.retry++
+    if (final === "retry") count.retry++
   }
-
-  const copies = JSON.parse(
-    satchel("where", m.id, "--json").toString()
-  ) as Copy[]
-  const outlook = copies.filter((c) => c.account === "outlook")
+  const subject = m.subject ?? ""
+  const pdfsOf = async (text: string) =>
+    (await PostalMime.parse(Buffer.from(text, "latin1"))).attachments.filter(
+      (a) =>
+        a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename ?? "")
+    )
   // Read the copies the bank sent to Outlook: only those carry Microsoft's own check of the sender.
   let raw: string | null = null
   let reason = "no-outlook-copy"
-  for (const c of outlook) {
+  for (const c of copies.filter((c) => c.account === "outlook")) {
     const text = satchel("show", c.sha).toString("latin1")
     const verdict = verifyOutlookCopy(text)
     if (verdict.ok) {
@@ -162,21 +183,12 @@ for (const m of found) {
     }
     reason = verdict.reason
   }
-  const subject = m.subject ?? ""
-  const pdfsOf = async (text: string) =>
-    (await PostalMime.parse(Buffer.from(text, "latin1"))).attachments.filter(
-      (a) =>
-        a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename ?? "")
-    )
   if (!raw) {
     // Mail that would not become a row is not worth a report.
-    const firstCopy = copies[0]
+    const any = copies[0]
       ? satchel("show", copies[0].sha).toString("latin1")
       : ""
-    const kind = classify(
-      subject,
-      firstCopy ? (await pdfsOf(firstCopy)).length : 0
-    )
+    const kind = classify(subject, any ? (await pdfsOf(any)).length : 0)
     if (kind === "skip") {
       count.skipped++
       state.messages[m.id] = {
@@ -184,12 +196,17 @@ for (const m of found) {
         kind,
         attempts,
         at: now.toISOString(),
+        copies: held,
       }
-      continue
+      return
     }
     // Outlook's copy can reach the archive a sync after the copy it forwarded elsewhere: wait for it before giving up.
-    mark(reason === "no-outlook-copy" ? "retry" : "failed", kind, `unverified:${reason}`)
-    continue
+    mark(
+      reason === "no-outlook-copy" ? "retry" : "failed",
+      kind,
+      `unverified:${reason}`
+    )
+    return
   }
   const pdfs = await pdfsOf(raw)
   const kind = classify(subject, pdfs.length)
@@ -200,23 +217,25 @@ for (const m of found) {
       kind,
       attempts,
       at: now.toISOString(),
+      copies: held,
     }
-    continue
+    return
   }
   if (kind === "notice") {
     // Stage 2 reads notices; until then they wait, unmarked.
     count.waiting++
-    continue
+    return
   }
   count.statements++
   if (DRY) {
     count.pdfs += pdfs.length
-    continue
+    return
   }
   let worst: { status: Entry["status"]; reason?: string } = { status: "done" }
   for (const pdf of pdfs) {
     count.pdfs++
     const result = await post(new Uint8Array(pdf.content as ArrayBuffer))
+    if (result.status === 401 || result.status === 403) throw new Refused()
     if (result.status === 200) {
       count.inserted += result.inserted ?? 0
       count.duplicates += result.duplicates ?? 0
@@ -235,12 +254,44 @@ for (const m of found) {
     }
   }
   mark(worst.status, kind, worst.reason)
+}
+
+let refused = false
+for (const m of found) {
+  try {
+    await handle(m)
+  } catch (error) {
+    if (error instanceof Refused) {
+      refused = true
+      break
+    }
+    // One unreadable copy or mail costs that mail one try, not the run.
+    const seen = state.messages[m.id]
+    const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
+    state.messages[m.id] = {
+      status: attempts >= TRIES ? "failed" : "retry",
+      kind: seen?.kind ?? "unknown",
+      reason: "read-error",
+      attempts,
+      at: now.toISOString(),
+      copies: seen?.copies,
+    }
+    if (attempts >= TRIES) {
+      count.failed++
+      reasons["unknown read-error"] = (reasons["unknown read-error"] ?? 0) + 1
+      note(m.id, "unknown", "read-error")
+    } else count.retry++
+  }
   save()
 }
 save()
 
 /** Tells home what failed, once per mail; mail not told yet is told on the next run. */
 async function tell() {
+  if (refused && !DRY && !flag("--no-notify"))
+    await send(
+      "finance-mail：finance 拒絕了匯入 token(401 或 403)，這輪沒有匯入任何信。下一輪會重試。"
+    )
   const untold = Object.entries(state.messages).filter(
     ([, e]) => e.status === "failed" && !e.told
   )
@@ -255,7 +306,14 @@ async function tell() {
     ...[...by].map(([k, n]) => `- ${k}：${n} 封`),
     `明細在 kilo ${FAILURES}(本機，0600)。`,
   ].join("\n")
-  const ok = await new Promise<boolean>((resolve) => {
+  if (!(await send(text))) return
+  for (const [, e] of untold) e.told = true
+  save()
+}
+
+/** One message to the home conversation through kilod; false when it was not taken. */
+function send(text: string) {
+  return new Promise<boolean>((resolve) => {
     const socket = connect(SOCKET)
     let data = ""
     socket.setTimeout(30_000, () => (socket.destroy(), resolve(false)))
@@ -273,12 +331,16 @@ async function tell() {
       }
     })
   })
-  if (!ok) return
-  for (const [, e] of untold) e.told = true
-  save()
 }
 await tell()
 
 console.log(
-  JSON.stringify({ event: "mail.run", batch, dry: DRY, ...count, reasons })
+  JSON.stringify({
+    event: "mail.run",
+    batch,
+    dry: DRY,
+    refused,
+    ...count,
+    reasons,
+  })
 )

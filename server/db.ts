@@ -60,8 +60,10 @@ export function openDb(path: string) {
     create index if not exists transactions_date on transactions(date);
     create index if not exists transactions_merchant on transactions(merchant);
 
-    -- Every import is one batch, so a whole import can be taken back. batch_undo holds what the
-    -- batch changed outside its own rows: the value before (null when it made the row) and after.
+    -- Every import is one batch, so a whole import can be taken back. batch_undo is the history of
+    -- every value an import wrote outside its own new rows: the value before (null when it made it)
+    -- and after. A row it paired as a transfer names its partner, so the pair comes apart when
+    -- either side is taken back; void marks a step already undone that way.
     create table if not exists batches (
       id text primary key,
       source text not null default '',
@@ -74,9 +76,15 @@ export function openDb(path: string) {
       kind text not null check (kind in ('account', 'balance', 'statement', 'row')),
       key text not null,
       before text,
-      after text not null
+      after text not null,
+      partner integer,
+      void integer not null default 0
     );
     create index if not exists batch_undo_batch on batch_undo(batch);
+    create index if not exists batch_undo_key on batch_undo(kind, key);
+    create index if not exists batch_undo_partner on batch_undo(partner);
+    -- tx_high_water: the highest transaction id ever handed out, so a revert never frees an id for reuse.
+    create table if not exists meta (key text primary key, value integer not null);
   `)
   // Until 2026-11 a model's answer waited in a `suggestion` column for a person to accept it.
   // The model now files its answers itself: apply the ones still waiting, then drop the column.

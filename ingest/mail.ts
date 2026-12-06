@@ -56,15 +56,29 @@ export function verifyOutlookCopy(raw: string): Verdict {
   if (!domain) return { ok: false, reason: "from" }
   if (!isBank(domain)) return { ok: false, reason: "not-a-bank" }
   const top = all.find((h) => h.name === "authentication-results")
-  if (!top || !/^mx\.microsoft\.com\b/i.test(top.value))
+  // The receiver's id is the header's first word, exactly; "mx.microsoft.com.other.test" is someone else.
+  if (!top || !/^mx\.microsoft\.com(\s+\d+)?\s*;/i.test(top.value))
     return { ok: false, reason: "no-receiver-result" }
   const dmarc = /(?:^|;)\s*dmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(
     top.value
   )
-  if (!dmarc || dmarc[1].toLowerCase() !== "pass")
-    return { ok: false, reason: "dmarc" }
+  if (!dmarc) return { ok: false, reason: "dmarc" }
   if (dmarc[2].toLowerCase() !== domain)
     return { ok: false, reason: "dmarc-domain" }
+  const result = dmarc[1].toLowerCase()
+  if (result === "bestguesspass") {
+    // The bank publishes no DMARC policy, so Microsoft guessed. Then a valid DKIM signature
+    // of the From domain itself, or of a bank domain it sits under, must vouch for the mail.
+    const signer = /(?:^|;)\s*dkim=pass\b[^;]*?header\.d=([^\s;]+)/i
+      .exec(top.value)?.[1]
+      .toLowerCase()
+    if (
+      !signer ||
+      !isBank(signer) ||
+      !(domain === signer || domain.endsWith(`.${signer}`))
+    )
+      return { ok: false, reason: "dkim" }
+  } else if (result !== "pass") return { ok: false, reason: "dmarc" }
   return { ok: true, domain }
 }
 
@@ -76,7 +90,7 @@ export type Kind = "statement" | "notice" | "skip"
  * stage 2), or nothing (sign-in alerts, announcements, offers).
  */
 export function classify(subject: string, pdfs: number): Kind {
-  if (pdfs > 0 && /對帳單|電子帳單/.test(subject)) return "statement"
+  if (pdfs > 0 && /對帳單|帳單/.test(subject)) return "statement"
   if (
     /消費彙整通知|交易扣款成功|交易即時訊息通知|每日帳務訊息通知|繳款入帳彙整通知/.test(
       subject

@@ -55,6 +55,36 @@ test("a result lower down, a failed DMARC or another domain is not", () => {
       ])
     )
   ).toEqual({ ok: false, reason: "dmarc-domain" })
+  // No DMARC policy: a DKIM signature of the bank's own domain is needed.
+  const guess = MS.replace("dmarc=pass", "dmarc=bestguesspass")
+  expect(
+    verifyOutlookCopy(mail([guess, "From: <service@info.esunbank.com>"]))
+  ).toEqual({ ok: true, domain: "info.esunbank.com" })
+  expect(
+    verifyOutlookCopy(
+      mail([
+        guess.replace("header.d=info.esunbank.com", "header.d=evil.test"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dkim" })
+  expect(
+    verifyOutlookCopy(
+      mail([
+        guess.replace("dkim=pass", "dkim=fail"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dkim" })
+  // A receiver id that only starts like Microsoft's.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace("mx.microsoft.com 1;", "mx.microsoft.com.evil.test 1;"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "no-receiver-result" })
   // Not a bank at all, or two From headers.
   expect(verifyOutlookCopy(mail([MS, "From: <a@shop.test>"]))).toEqual({
     ok: false,
@@ -70,6 +100,7 @@ test("a result lower down, a failed DMARC or another domain is not", () => {
 test("a statement needs its PDF; sign-in alerts and offers are skipped", () => {
   expect(classify("某銀行2026年11月綜合對帳單", 1)).toBe("statement")
   expect(classify("某銀行綜合對帳單", 0)).toBe("skip")
+  expect(classify("2026年11月信用卡帳單", 1)).toBe("statement")
   expect(classify("某銀行消費彙整通知", 0)).toBe("notice")
   expect(classify("行動銀行成功登入通知", 0)).toBe("skip")
   expect(classify("限時優惠", 1)).toBe("skip")

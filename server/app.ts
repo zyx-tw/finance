@@ -114,7 +114,8 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     }
     if (path === "/api/v1/import" && req.method === "POST") {
       const result = importAll(await readJson(req))
-      log("import.done", result)
+      // Counts only: the batch is named by the caller.
+      log("import.done", { accounts: result.accounts, balances: result.balances, statements: result.statements, inserted: result.inserted, duplicates: result.duplicates, transfers: result.transfers })
       return json(result)
     }
     if (path === "/api/v1/statements" && req.method === "POST") {
@@ -126,7 +127,7 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     const undo = /^\/api\/v1\/batches\/([^/]+)\/revert$/.exec(path)
     if (undo && req.method === "POST") {
       const result = ledger.revert(decodeURIComponent(undo[1]))
-      log("batch.reverted", { removed: result.removed, restored: result.restored, kept: result.kept })
+      log("batch.reverted", { removed: result.removed, restored: result.restored, kept: result.kept, unpaired: result.unpaired })
       return json(result)
     }
     const row = /^\/api\/v1\/transactions\/(\d+)$/.exec(path)
