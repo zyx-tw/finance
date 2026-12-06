@@ -36,6 +36,35 @@ test("Microsoft's own result at the top, passing DMARC for the From domain, is a
   ).toEqual({ ok: true, domain: "info.esunbank.com" })
 })
 
+test("no DMARC record: Microsoft's DKIM pass for the bank's own domain stands in, for listed banks only", () => {
+  // Taishin publishes no DMARC record, so Microsoft can only guess.
+  const taishin = MS.replaceAll(
+    "info.esunbank.com",
+    "taishinbank.com.tw"
+  ).replace("dmarc=pass", "dmarc=bestguesspass")
+  expect(
+    verifyOutlookCopy(mail([taishin, "From: <service@taishinbank.com.tw>"]))
+  ).toEqual({ ok: true, domain: "taishinbank.com.tw" })
+  // A domain not on the bank list gets nothing from the exception, even with its own DKIM pass.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        taishin.replaceAll("taishinbank.com.tw", "shop.test"),
+        "From: <service@shop.test>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "not-a-bank" })
+  // Another bank's signature does not vouch for Taishin.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        taishin.replace("header.d=taishinbank.com.tw", "header.d=esunbank.com"),
+        "From: <service@taishinbank.com.tw>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dkim" })
+})
+
 test("a result lower down, a failed DMARC or another domain is not", () => {
   // A forged result under a real one that fails.
   const failing = MS.replace("dmarc=pass", "dmarc=fail")
