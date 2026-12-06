@@ -605,6 +605,18 @@ describe("provisional rows from bank notices", () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-11-28", amount: -1, description: "x", external_id: "notice:x:0" }] })).status).toBe(422)
   })
 
+  test("a transfer set by hand on a notice row stays when the row comes back", async () => {
+    const card = async () => ((await body(req("/api/v1/transactions?month=2026-10"))) as { id: number; account_id: string; amount: number; kind: string }[]).find(t => t.account_id === "card" && t.amount === 1316)
+    await send({ batch: "ph-bank", transactions: [{ account: "bank", date: "2026-10-10", amount: -1316, description: "行銀跨轉" }] })
+    await notice("ph-n", "2026-10-10", 1316, "跨行轉入")
+    const id = (await card())!.id
+    await req(`/api/v1/transactions/${id}`, { method: "PATCH", body: JSON.stringify({ kind: "transfer" }) })
+    await statement("ph-s", [{ date: "2026-10-11", amount: 1316, description: "跨行轉入" }])
+    await revert("ph-bank")
+    await revert("ph-s")
+    expect(await card()).toMatchObject({ kind: "transfer" })
+  })
+
   test("a notice row that comes back pairs again with a transfer still in place", async () => {
     const dec = async () => ((await body(req("/api/v1/transactions?month=2026-12"))) as { account_id: string; amount: number; kind: string }[]).filter(t => Math.abs(t.amount) === 1313).map(t => [t.account_id, t.kind]).sort()
     await send({ batch: "pr-bank", transactions: [{ account: "bank", date: "2026-12-21", amount: -1313, description: "行銀跨轉" }] })

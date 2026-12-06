@@ -342,8 +342,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         back++
         // A transfer whose other side went while the row was away stands alone again.
         if (row.id !== undefined && row.kind === "transfer") {
-          const pair = db.query("select before, partner from batch_undo where kind = 'row' and key = ? and partner is not null order by seq desc limit 1").get(String(row.id)) as { before: string | null; partner: number } | null
-          if (pair?.before && !db.query("select 1 from transactions where id = ?").get(pair.partner)) {
+          const pair = db.query("select before, after, partner from batch_undo where kind = 'row' and key = ? and partner is not null order by seq desc limit 1").get(String(row.id)) as { before: string | null; after: string; partner: number } | null
+          // Only the pair's own filing comes undone; a transfer someone set by hand stays.
+          const automatic = pair !== null && JSON.stringify(filed(row as unknown as Filed)) === pair.after
+          if (automatic && pair.before && !db.query("select 1 from transactions where id = ?").get(pair.partner)) {
             const back = JSON.parse(pair.before) as Filed
             db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, row.id as number)
           }
