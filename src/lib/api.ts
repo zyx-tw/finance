@@ -27,6 +27,8 @@ export type Transaction = {
   merchant: string
   kind: "expense" | "income" | "transfer" | "fee"
   category: string | null
+  /** From a bank's notice: the statement's own row replaces it. */
+  provisional: boolean
 }
 
 export type Recurring = {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -450,4 +450,74 @@ test("a revert stops at a value set outside any import", async () => {
 test("bad input to the batch routes is a 4xx, not a crash", async () => {
   expect((await req("/api/v1/batches?limit=abc")).status).toBe(200)
   expect((await req("/api/v1/batches/%E0%A4%A/revert", { method: "POST" })).status).toBe(404)
+})
+
+describe("provisional rows from bank notices", () => {
+  const rows = async (q: string) => (await body(req(`/api/v1/transactions?q=${encodeURIComponent(q)}`))) as { id: number; amount: number; kind: string; category: string | null; provisional: boolean }[]
+  const notice = (batch: string, date: string, amount: number, description: string, n = 0) =>
+    body(send({ batch, transactions: [{ account: "card", date, amount, description, external_id: `notice:${batch}:${n}`, provisional: true }] }))
+  const statement = (batch: string, transactions: { date: string; amount: number; description: string }[]) =>
+    body(send({ batch, transactions: transactions.map(t => ({ account: "card", ...t })) }))
+  const revert = (batch: string) => body(req(`/api/v1/batches/${batch}/revert`, { method: "POST" }))
+
+  test("a statement row replaces the notice row, and a revert brings it back with its id", async () => {
+    await notice("pn-a", "2026-12-01", -1301, "暫記商店甲")
+    const [first] = await rows("暫記商店甲")
+    expect(first).toMatchObject({ provisional: true, amount: -1301 })
+    expect(await statement("ps-a", [{ date: "2026-12-02", amount: -1301, description: "暫記商店甲 台北" }])).toMatchObject({ inserted: 1, replaced: 1 })
+    expect((await rows("暫記商店甲")).map(r => r.provisional)).toEqual([false])
+    expect(await revert("ps-a")).toMatchObject({ removed: 1, restored: 1 })
+    const back = await rows("暫記商店甲")
+    expect(back).toEqual([first])
+    expect(await revert("pn-a")).toMatchObject({ removed: 1 })
+    expect(await rows("暫記商店甲")).toEqual([])
+  })
+
+  test("a notice after its statement row is settled, not added, and comes back if the statement goes", async () => {
+    await statement("ps-b", [{ date: "2026-12-03", amount: -1302, description: "暫記商店乙" }])
+    expect(await notice("pn-b", "2026-12-01", -1302, "暫記商店乙")).toMatchObject({ inserted: 0, settled: 1 })
+    // Sent again: still one row.
+    expect(await notice("pn-b", "2026-12-01", -1302, "暫記商店乙")).toMatchObject({ inserted: 0, duplicates: 1 })
+    expect((await rows("暫記商店乙")).length).toBe(1)
+    expect(await revert("ps-b")).toMatchObject({ removed: 1, restored: 1 })
+    expect((await rows("暫記商店乙")).map(r => r.provisional)).toEqual([true])
+    await revert("pn-b")
+    expect(await rows("暫記商店乙")).toEqual([])
+  })
+
+  test("two equal notices and one statement row: one notice row stays and is counted", async () => {
+    await notice("pn-c", "2026-12-10", -1303, "暫記商店丙", 0)
+    await notice("pn-c", "2026-12-10", -1303, "暫記商店丙", 1)
+    const sent = await statement("ps-c", [
+      { date: "2026-12-10", amount: -1303, description: "暫記商店丙" },
+      { date: "2026-12-28", amount: -99, description: "暫記期末" },
+    ])
+    expect(sent).toMatchObject({ replaced: 1, unmatched: 1 })
+    expect((await rows("暫記商店丙")).map(r => r.provisional).sort()).toEqual([false, true])
+  })
+
+  test("a category set by hand on the notice row holds for the statement row", async () => {
+    await notice("pn-d", "2026-12-12", -1304, "暫記商店丁")
+    const [row] = await rows("暫記商店丁")
+    await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ category: "Health" }) })
+    await statement("ps-d", [{ date: "2026-12-12", amount: -1304, description: "暫記商店丁" }])
+    expect(await rows("暫記商店丁")).toMatchObject([{ provisional: false, category: "Health" }])
+  })
+
+  test("a row paired with the notice row pairs with the statement row, and back on revert", async () => {
+    const kind = async (account: string, amount: number) => ((await body(req("/api/v1/transactions?month=2026-12"))) as { account_id: string; amount: number; kind: string }[]).find(t => t.account_id === account && t.amount === amount)?.kind
+    await send({ batch: "pp-bank", transactions: [{ account: "bank", date: "2026-12-15", amount: -1305, description: "行銀跨轉" }] })
+    await notice("pn-e", "2026-12-15", 1305, "跨行轉入")
+    expect(await kind("bank", -1305)).toBe("transfer")
+    await statement("ps-e", [{ date: "2026-12-16", amount: 1305, description: "跨行轉入" }])
+    expect(await kind("bank", -1305)).toBe("transfer")
+    expect(await kind("card", 1305)).toBe("transfer")
+    await revert("ps-e")
+    expect(await kind("bank", -1305)).toBe("transfer")
+    expect(((await body(req("/api/v1/transactions?month=2026-12"))) as { amount: number; provisional: boolean }[]).find(t => t.amount === 1305)?.provisional).toBe(true)
+  })
+
+  test("provisional must be a boolean", async () => {
+    expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
+  })
 })

@@ -24,6 +24,13 @@ export type Tx = {
   category_source: string | null
 }
 
+/** Journal steps of batches still in place, not undone already. */
+const LIVE = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
+/** Every column of a transaction, to put a whole row back as it was. */
+const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "description", "merchant", "kind", "category", "category_source", "external_id", "source", "batch", "created_at", "provisional"] as const
+/** A provisional row and a statement row are one transaction when the account and amount agree within this many days. */
+const SETTLE_DAYS = 3
+
 /** How a row is filed: what a revert puts back. */
 type Filed = { kind: string; category: string | null; category_source: string | null }
 const filed = (row: Filed): Filed => ({ kind: row.kind, category: row.category, category_source: row.category_source })
@@ -90,7 +97,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     const now = Date.now()
     const batch = body.batch === undefined ? `import-${now}-${randomBytes(4).toString("hex")}` : text(body.batch, "batch", 64)
     if (!BATCH.test(batch)) throw new HttpError(422, "batch must be lower case letters, digits, '.', ':', '_' and '-'")
-    const result = { batch, accounts: 0, balances: 0, statements: 0, inserted: 0, duplicates: 0, transfers: 0 }
+    const result = { batch, accounts: 0, balances: 0, statements: 0, inserted: 0, duplicates: 0, transfers: 0, settled: 0, replaced: 0, unmatched: 0 }
     // Every value this batch writes outside its own new rows, to put back on revert.
     const undo = (kind: "account" | "balance" | "statement" | "row" | "claim", key: string, before: unknown, after: unknown, partner: number | null = null) =>
       db
@@ -148,9 +155,16 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       const seen = new Map<string, number>()
       const insert = db.query(
         // The id is past every id ever handed out: a reverted batch's ids are never given to new rows.
-        `insert or ignore into transactions (id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, external_id, source, batch, created_at)
-         values (max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert or ignore into transactions (id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, external_id, source, batch, created_at, provisional)
+         values (max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
+      // The statement row nearest in time that stands for no notice yet.
+      const near = `abs(julianday(date) - julianday(?1)) <= ${SETTLE_DAYS} order by abs(julianday(date) - julianday(?1)), id limit 1`
+      const freeOfficial = db.query(`select id from transactions where account_id = ?2 and amount = ?3 and provisional = 0 and id not in (select official from settled) and ${near}`)
+      const openNotice = db.query(`select * from transactions where account_id = ?2 and amount = ?3 and provisional = 1 and ${near}`)
+      const settle = db.query("insert into settled (account_id, external_id, official, batch, row) values (?, ?, ?, ?, ?)")
+      const officials: { id: number; account: string; date: string; amount: number }[] = []
+      const spans = new Map<string, { from: string; to: string }>()
       for (const [i, t] of list(body.transactions, "transactions").entries()) {
         const account = text(t.account, `transactions[${i}].account`, 64)
         const on = date(t.date, `transactions[${i}].date`)
@@ -164,21 +178,32 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (t.kind !== undefined && !TX_KINDS.includes(t.kind as TxKind)) throw new HttpError(422, `transactions[${i}].kind must be one of ${TX_KINDS.join(", ")}`)
         const kind = (t.kind as TxKind | undefined) ?? kindOf(accountKind(account), amount, description)
         const category = kind === "transfer" ? null : kind === "fee" ? "Fees" : categorize(description)
-        const changes = insert.run(
-          account,
-          on,
-          t.posted_date == null ? null : date(t.posted_date, `transactions[${i}].posted_date`),
-          amount,
-          description,
-          merchantOf(description),
-          kind,
-          category,
-          category ? "rule" : null,
-          externalId,
-          source,
-          batch,
-          now,
-        ).changes
+        if (t.provisional !== undefined && typeof t.provisional !== "boolean") throw new HttpError(422, `transactions[${i}].provisional must be true or false`)
+        const provisional = t.provisional === true
+        const posted = t.posted_date == null ? null : date(t.posted_date, `transactions[${i}].posted_date`)
+        if (provisional) {
+          // A notice a statement row already stands for: sent before, or the statement came first.
+          if (db.query("select 1 from settled where account_id = ? and external_id = ?").get(account, externalId)) {
+            result.duplicates++
+            continue
+          }
+          const found = db.query("select 1 from transactions where account_id = ? and external_id = ?").get(account, externalId)
+          const official = found ? null : (freeOfficial.get(on, account, amount) as { id: number } | null)
+          if (official) {
+            const row = { account_id: account, date: on, posted_date: posted, amount, description, merchant: merchantOf(description), kind, category, category_source: category ? "rule" : null, external_id: externalId, source, batch, created_at: now, provisional: 1 }
+            settle.run(account, externalId, official.id, batch, JSON.stringify(row))
+            result.settled++
+            continue
+          }
+        } else {
+          const span = spans.get(account)
+          spans.set(account, { from: span && span.from < on ? span.from : on, to: span && span.to > on ? span.to : on })
+        }
+        const changes = insert.run(account, on, posted, amount, description, merchantOf(description), kind, category, category ? "rule" : null, externalId, source, batch, now, provisional ? 1 : 0).changes
+        if (changes && !provisional) {
+          const { id } = db.query("select id from transactions where account_id = ? and external_id = ?").get(account, externalId) as { id: number }
+          officials.push({ id, account, date: on, amount })
+        }
         if (changes) result.inserted++
         else {
           result.duplicates++
@@ -187,6 +212,29 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           if (row && row.batch !== batch) undo("claim", String(row.id), null, { batch })
         }
       }
+      // A statement row stands for the nearest notice row of its account and amount: the notice row goes.
+      for (const o of officials) {
+        const p = openNotice.get(o.date, o.account, o.amount) as (Tx & { external_id: string; batch: string | null }) | null
+        if (!p) continue
+        // A choice made by hand on the notice row holds for the statement row.
+        if (p.category_source === "user") db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
+        // A row paired with the notice row stands alone again, so it can pair with the statement row.
+        for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
+          if (Number(step.key) === p.id || !step.before) continue
+          const now = filed(db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)) as Filed)
+          if (JSON.stringify(now) !== step.after) continue
+          const back = JSON.parse(step.before) as Filed
+          db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))
+          undo("row", step.key, now, back)
+        }
+        db.query("delete from transactions where id = ?").run(p.id)
+        settle.run(o.account, p.external_id, o.id, batch, JSON.stringify(p))
+        result.replaced++
+      }
+      // Notice rows a statement covers but has no row for: they stay, and are counted for a person to look at.
+      // The last days of a statement are left out: a charge then may be on the next one.
+      for (const [account, span] of spans)
+        result.unmatched += (db.query("select count(*) as n from transactions where account_id = ? and provisional = 1 and date >= ? and date <= date(?, '-5 days')").get(account, span.from, span.to) as { n: number }).n
       const own = (row: { batch: string | null }) => row.batch === batch
       follow((row, after) => {
         if (!own(row)) undo("row", String(row.id), filed(row), after)
@@ -252,7 +300,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     db.transaction(() => {
       // Ids handed out so far stay used.
       db.query("insert into meta (key, value) values ('tx_high_water', coalesce((select max(id) from transactions), 0)) on conflict(key) do update set value = max(value, excluded.value)").run()
-      const live = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
+      const live = LIVE
       // A row a batch still in place sent again moves to that batch instead of going.
       for (const { id } of db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]) {
         const claim = db.query(`${live} and u.kind = 'claim' and u.key = ? and u.batch != ? order by u.seq desc limit 1`).get(String(id), batch) as { batch: string } | null
@@ -264,6 +312,24 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       const gone = new Set((db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]).map(r => r.id))
       result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
+      // Notice rows come back when what settled them goes: this batch's statement rows took their place,
+      // or a statement row of this batch stood for a notice another batch sent.
+      const reinsert = (row: Record<string, unknown>) => {
+        if (!db.query("select 1 from batches where id = ? and reverted_at is null").get(row.batch as string)) return
+        if (db.query("select 1 from transactions where account_id = ? and external_id = ?").get(row.account_id as string, row.external_id as string)) return
+        const columns = TX_COLUMNS.filter(c => c !== "id" || row.id !== undefined)
+        const values = columns.map(c => (c === "id" ? row.id : row[c] ?? null)) as (string | number | null)[]
+        // A row that never had an id gets a new one, past every id handed out.
+        const id = row.id === undefined ? ["(select max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1)"] : []
+        db.query(`insert into transactions (${[...(id.length ? ["id"] : []), ...columns].join(", ")}) values (${[...id, ...columns.map(() => "?")].join(", ")})`).run(...values)
+        result.restored++
+      }
+      // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
+      db.query("update settled set batch = (select t.batch from transactions t where t.id = settled.official) where batch = ? and json_extract(row, '$.id') is not null and official in (select id from transactions)").run(batch)
+      const placeholders = [...gone].map(() => "?").join(", ")
+      const settledHere = db.query(`select row from settled where batch = ?${gone.size ? ` or official in (${placeholders})` : ""}`).all(batch, ...gone) as { row: string }[]
+      db.query(`delete from settled where batch = ?${gone.size ? ` or official in (${placeholders})` : ""}`).run(batch, ...gone)
+      for (const { row } of settledHere) reinsert(JSON.parse(row))
       // Each value this batch wrote, once, by its last write; accounts last, once nothing of this batch uses them.
       const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' and void = 0 group by kind, key order by kind = 'account', seq desc").all(batch) as { kind: string; key: string; seq: number }[]
       for (const { kind, key, seq } of mine) {
@@ -450,9 +516,9 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     if (filter.q) add("(merchant like ? or description like ?)", `%${normalize(filter.q)}%`, `%${filter.q}%`)
     if (filter.inbox) where.push("kind in ('expense', 'income') and category is null")
     const rows = db
-      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
-      .all(...args, Math.min(Math.max(filter.limit ?? 500, 1), 2000)) as Tx[]
-    return rows.map(r => ({ ...r, amount: money(r.amount) }))
+      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, provisional from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
+      .all(...args, Math.min(Math.max(filter.limit ?? 500, 1), 2000)) as (Tx & { provisional: number })[]
+    return rows.map(r => ({ ...r, amount: money(r.amount), provisional: r.provisional === 1 }))
   }
 
   /** A choice made by hand: it holds for this row, and for the merchant's other rows nobody chose. */

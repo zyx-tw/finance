@@ -22,6 +22,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import PostalMime from "postal-mime"
 import { classify, fromDomain, isBank, verifyOutlookCopy } from "./mail"
+import { parseNotice } from "./notices"
 
 type Found = { id: string; date: string; from_addr: string; subject: string }
 type Copy = { account: string; folder: string; sha: string }
@@ -102,29 +103,74 @@ const count = {
   inserted: 0,
   duplicates: 0,
   skipped: 0,
-  waiting: 0,
+  notices: 0,
+  provisional: 0,
+  settled: 0,
+  replaced: 0,
+  unmatched: 0,
   failed: 0,
   retry: 0,
 }
 
-async function post(pdf: Uint8Array) {
-  const res = await fetch(`${URL_BASE}/api/v1/statements?batch=${batch}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token()}`,
-      "content-type": "application/pdf",
-    },
-    body: pdf,
-    signal: AbortSignal.timeout(180_000),
-  }).catch(() => null)
-  const body = res
-    ? ((await res.json().catch(() => ({}))) as {
-        inserted?: number
-        duplicates?: number
-        error?: string
-      })
-    : {}
-  return { status: res?.status ?? 0, ...body }
+type Posted = {
+  status: number
+  inserted?: number
+  duplicates?: number
+  settled?: number
+  replaced?: number
+  unmatched?: number
+  error?: string
+}
+
+/** A statement PDF to /api/v1/statements, or notice rows to /api/v1/import, in this run's batch. */
+async function post(
+  what: { pdf: Uint8Array } | { rows: object[] }
+): Promise<Posted> {
+  const pdf = "pdf" in what
+  const res = await fetch(
+    pdf
+      ? `${URL_BASE}/api/v1/statements?batch=${batch}`
+      : `${URL_BASE}/api/v1/import`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token()}`,
+        "content-type": pdf ? "application/pdf" : "application/json",
+      },
+      body: pdf
+        ? what.pdf
+        : JSON.stringify({ batch, source: "mail", transactions: what.rows }),
+      signal: AbortSignal.timeout(180_000),
+    }
+  ).catch(() => null)
+  const body = res ? await res.json().catch(() => ({})) : {}
+  return { ...(body as Omit<Posted, "status">), status: res?.status ?? 0 }
+}
+
+/** What a response means for the mail: done, worth another try, or no use sending again. */
+function outcome(result: Posted): { status: Entry["status"]; reason?: string } {
+  if (result.status === 401 || result.status === 403) throw new Refused()
+  if (result.status === 200) {
+    count.inserted += result.inserted ?? 0
+    count.duplicates += result.duplicates ?? 0
+    count.settled += result.settled ?? 0
+    count.replaced += result.replaced ?? 0
+    count.unmatched += result.unmatched ?? 0
+    return { status: "done" }
+  }
+  if (
+    result.status === 0 ||
+    result.status === 408 ||
+    result.status === 421 ||
+    result.status === 429 ||
+    result.status >= 500
+  )
+    return { status: "retry", reason: `http-${result.status}` }
+  // 4xx: no parser knows it, the totals differ, the password is wrong, or the account is unknown.
+  return {
+    status: "failed",
+    reason: `http-${result.status}:${result.error ?? ""}`.slice(0, 120),
+  }
 }
 
 /** The token was refused: nothing in this run can be imported, and no mail is to blame. */
@@ -228,8 +274,24 @@ async function handle(m: Found) {
     return
   }
   if (kind === "notice") {
-    // Stage 2 reads notices; until then they wait, unmarked.
-    count.waiting++
+    // A notice becomes provisional rows at once; the bank's statement replaces them later.
+    const notice = parseNotice(
+      verified.subject ?? "",
+      verified.html ?? "",
+      m.id
+    )
+    if (!notice) {
+      mark("failed", kind, "unparsed")
+      return
+    }
+    count.notices++
+    if (DRY) return
+    const result = await post({
+      rows: notice.rows.map((r) => ({ ...r, provisional: true })),
+    })
+    count.provisional += result.status === 200 ? (result.inserted ?? 0) : 0
+    const end = outcome(result)
+    mark(end.status, kind, end.reason)
     return
   }
   count.statements++
@@ -240,28 +302,15 @@ async function handle(m: Found) {
   let worst: { status: Entry["status"]; reason?: string } = { status: "done" }
   for (const pdf of pdfs) {
     count.pdfs++
-    const result = await post(new Uint8Array(pdf.content as ArrayBuffer))
-    if (result.status === 401 || result.status === 403) throw new Refused()
-    if (result.status === 408 || result.status === 421) {
-      worst = { status: "retry", reason: `http-${result.status}` }
-      continue
-    }
-    if (result.status === 200) {
-      count.inserted += result.inserted ?? 0
-      count.duplicates += result.duplicates ?? 0
-    } else if (
-      result.status === 0 ||
-      result.status >= 500 ||
-      result.status === 429
-    ) {
-      worst = { status: "retry", reason: `http-${result.status}` }
-    } else if (worst.status === "done") {
-      // 4xx: no parser knows it, the totals differ, or the password is wrong. Sending it again will not help.
-      worst = {
-        status: "failed",
-        reason: `http-${result.status}:${result.error ?? ""}`.slice(0, 120),
-      }
-    }
+    const end = outcome(
+      await post({ pdf: new Uint8Array(pdf.content as ArrayBuffer) })
+    )
+    // A retry wins over a failure: the next run sends every PDF of the mail again, and repeats are skipped.
+    if (
+      end.status === "retry" ||
+      (end.status === "failed" && worst.status === "done")
+    )
+      worst = end
   }
   mark(worst.status, kind, worst.reason)
 }
@@ -303,6 +352,10 @@ async function tell() {
   if (refused && !DRY && !flag("--no-notify"))
     await send(
       "finance-mail：finance 拒絕了匯入 token(401 或 403)，這輪沒有匯入任何信。下一輪會重試。"
+    )
+  if (count.unmatched && !DRY && !flag("--no-notify"))
+    await send(
+      `finance-mail：對帳單期間內有 ${count.unmatched} 筆暫記列沒對到對帳單的列。它們留在帳本裡，標著「暫記」。`
     )
   const untold = Object.entries(state.messages).filter(
     ([, e]) => e.status === "failed" && !e.told

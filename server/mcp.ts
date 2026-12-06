@@ -67,7 +67,7 @@ export function createMcp(ledger: Ledger) {
           statements: { type: "array", items: object({ account: { type: "string" }, period: { type: "string" }, closing_date: { type: "string" }, due_date: { type: "string" }, amount_due: { type: "number" } }, ["account", "period", "closing_date", "amount_due"]) },
           transactions: {
             type: "array",
-            items: object({ account: { type: "string" }, date: { type: "string" }, posted_date: { type: "string" }, amount: { type: "number" }, description: { type: "string" }, external_id: { type: "string" }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] } }, ["account", "date", "amount", "description"]),
+            items: object({ account: { type: "string" }, date: { type: "string" }, posted_date: { type: "string" }, amount: { type: "number" }, description: { type: "string" }, external_id: { type: "string" }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] }, provisional: { type: "boolean", description: "From a bank's notice: counts at once; the statement's row for the same account and amount within 3 days replaces it." } }, ["account", "date", "amount", "description"]),
           },
         },
       },
