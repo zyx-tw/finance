@@ -13,7 +13,12 @@ test("a bank is its domain or one below it, nothing that only ends the same", ()
   expect(isBank("esunbank.com.evil.test")).toBe(false)
 })
 
-test("From must hold exactly one address", () => {
+test("From must hold exactly one mailbox, read from its angle brackets", () => {
+  expect(
+    fromDomain('"service@info.esunbank.com" <service@info.esunbank.com>')
+  ).toBe("info.esunbank.com")
+  expect(fromDomain('"a@info.esunbank.com"@evil.test')).toBeNull()
+  expect(fromDomain("service@info.esunbank.com")).toBe("info.esunbank.com")
   expect(fromDomain("玉山銀行 <service@info.esunbank.com>")).toBe(
     "info.esunbank.com"
   )
@@ -85,6 +90,28 @@ test("a result lower down, a failed DMARC or another domain is not", () => {
       ])
     )
   ).toEqual({ ok: false, reason: "dmarc" })
+  // A pass hidden in a comment, under the real fail.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace(
+          "spf=pass (sender IP is 192.0.2.1)",
+          "spf=fail (x; dmarc=pass header.from=info.esunbank.com )"
+        ).replace(";dmarc=pass", ";dmarc=fail"),
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "dmarc" })
+  // A bare CR inside the top header must not drop it and let a lower one count.
+  expect(
+    verifyOutlookCopy(
+      mail([
+        MS.replace("dmarc=pass", "x\rdmarc=fail"),
+        MS,
+        "From: <service@info.esunbank.com>",
+      ])
+    )
+  ).toEqual({ ok: false, reason: "malformed" })
   // A receiver id that only starts like Microsoft's.
   expect(
     verifyOutlookCopy(

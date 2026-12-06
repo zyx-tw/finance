@@ -131,6 +131,8 @@ async function post(pdf: Uint8Array) {
 class Refused extends Error {}
 
 async function handle(m: Found) {
+  // A Message-ID comes from the mail itself: never let one read as an option.
+  if (m.id.startsWith("-")) throw new Error("bad message id")
   const copies = JSON.parse(
     satchel("where", m.id, "--json").toString()
   ) as Copy[]
@@ -208,8 +210,12 @@ async function handle(m: Found) {
     )
     return
   }
-  const pdfs = await pdfsOf(raw)
-  const kind = classify(subject, pdfs.length)
+  // Sort by the subject of the copy that passed the check, not the archive's index.
+  const verified = await PostalMime.parse(Buffer.from(raw, "latin1"))
+  const pdfs = verified.attachments.filter(
+    (a) => a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename ?? "")
+  )
+  const kind = classify(verified.subject ?? "", pdfs.length)
   if (kind === "skip") {
     count.skipped++
     state.messages[m.id] = {
@@ -236,6 +242,10 @@ async function handle(m: Found) {
     count.pdfs++
     const result = await post(new Uint8Array(pdf.content as ArrayBuffer))
     if (result.status === 401 || result.status === 403) throw new Refused()
+    if (result.status === 408 || result.status === 421) {
+      worst = { status: "retry", reason: `http-${result.status}` }
+      continue
+    }
     if (result.status === 200) {
       count.inserted += result.inserted ?? 0
       count.duplicates += result.duplicates ?? 0
@@ -314,10 +324,18 @@ async function tell() {
 /** One message to the home conversation through kilod; false when it was not taken. */
 function send(text: string) {
   return new Promise<boolean>((resolve) => {
-    const socket = connect(SOCKET)
     let data = ""
-    socket.setTimeout(30_000, () => (socket.destroy(), resolve(false)))
-    socket.on("error", () => resolve(false))
+    let settled = false
+    const done = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(ok)
+    }
+    const socket = connect(SOCKET)
+    socket.setTimeout(30_000, () => done(false))
+    socket.on("error", () => done(false))
+    socket.on("close", () => done(false))
     socket.on("connect", () =>
       socket.write(
         `${JSON.stringify({ notify_home: text, from: "finance" })}\n`
@@ -325,9 +343,11 @@ function send(text: string) {
     )
     socket.on("data", (chunk) => {
       data += chunk
-      if (data.includes("\n")) {
-        socket.end()
-        resolve(JSON.parse(data.split("\n")[0]).ok === true)
+      if (!data.includes("\n")) return
+      try {
+        done(JSON.parse(data.split("\n")[0]).ok === true)
+      } catch {
+        done(false)
       }
     })
   })

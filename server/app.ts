@@ -65,7 +65,13 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     return result
   }
 
-  const mcp = createMcp({ ...ledger, importAll })
+  /** A revert puts rows back as they were filed; any left without a category get one. */
+  function revert(batch: string) {
+    const result = ledger.revert(batch)
+    if (result.restored + result.unpaired > 0) sort()
+    return result
+  }
+  const mcp = createMcp({ ...ledger, importAll, revert })
   const host = new URL(config.origin).host
   const wrongToken = createLimiter(20)
 
@@ -132,7 +138,7 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
       } catch {
         throw new HttpError(404)
       }
-      const result = ledger.revert(name)
+      const result = revert(name)
       log("batch.reverted", { removed: result.removed, handed: result.handed, restored: result.restored, kept: result.kept, unpaired: result.unpaired })
       return json(result)
     }

@@ -16,26 +16,47 @@ export const BANK_DOMAINS = [
 export const isBank = (domain: string) =>
   BANK_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))
 
-/** Header lines in order, folded lines joined, names lower case. Only the header block is read. */
-export function headers(raw: string): { name: string; value: string }[] {
+/**
+ * Header lines in order, folded lines joined, names lower case. Only the
+ * header block is read. A line that is not a header (a bare CR, a stray
+ * character) makes the whole block unreadable: null, never a silently
+ * shorter list.
+ */
+export function headers(raw: string): { name: string; value: string }[] | null {
   const end = raw.search(/\r?\n\r?\n/)
   const block = (end < 0 ? raw : raw.slice(0, end)).replace(/\r?\n[ \t]+/g, " ")
-  return block
-    .split(/\r?\n/)
-    .map((line) => /^([!-9;-~]+):\s*(.*)$/.exec(line))
-    .filter((m): m is RegExpExecArray => m !== null)
-    .map((m) => ({ name: m[1].toLowerCase(), value: m[2].trim() }))
+  const out: { name: string; value: string }[] = []
+  for (const line of block.split(/\r?\n/)) {
+    const m = /^([!-9;-~]+):[ \t]*([^\r\n\u2028\u2029]*)$/.exec(line)
+    if (!m) return null
+    out.push({ name: m[1].toLowerCase(), value: m[2].trim() })
+  }
+  return out
 }
 
-/** The domain of the single address in a From header, or null when there is not exactly one. */
+/** RFC 8601 comments "(...)" and quoted strings out, so text inside them cannot pose as a result. */
+const bare = (value: string) =>
+  value
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/\((?:[^()\\]|\\.)*\)/g, " ")
+
+/**
+ * The domain of the one mailbox in a From header, or null when there is not
+ * exactly one. The address in angle brackets counts, not the display name; a
+ * quoted local part cannot lend its "@domain" to the result.
+ */
 export function fromDomain(from: string | undefined): string | null {
   if (!from) return null
-  const addresses = from.match(/[^\s<>"@,]+@[^\s<>"@,]+/g) ?? []
-  if (addresses.length !== 1) return null
-  return addresses[0]
-    .split("@")[1]
-    .replace(/[>.]+$/, "")
-    .toLowerCase()
+  const plain = bare(from)
+  const angled = plain.match(/<[^<>]*>/g) ?? []
+  if (angled.length > 1) return null
+  const spec = angled.length
+    ? angled[0]!.slice(1, -1)
+    : plain.includes(",")
+      ? ""
+      : plain
+  const m = /^\s*[^\s@<>"(),;:]+@([a-z0-9.-]+)\s*$/i.exec(spec)
+  return m ? m[1].replace(/\.$/, "").toLowerCase() : null
 }
 
 export type Verdict =
@@ -50,12 +71,14 @@ export type Verdict =
  */
 export function verifyOutlookCopy(raw: string): Verdict {
   const all = headers(raw)
+  if (!all) return { ok: false, reason: "malformed" }
   const froms = all.filter((h) => h.name === "from")
   if (froms.length !== 1) return { ok: false, reason: "from" }
   const domain = fromDomain(froms[0].value)
   if (!domain) return { ok: false, reason: "from" }
   if (!isBank(domain)) return { ok: false, reason: "not-a-bank" }
-  const top = all.find((h) => h.name === "authentication-results")
+  const found = all.find((h) => h.name === "authentication-results")
+  const top = found && { ...found, value: bare(found.value) }
   // The receiver's id is the header's first word, exactly; "mx.microsoft.com.other.test" is someone else.
   if (!top || !/^mx\.microsoft\.com(\s+\d+)?\s*;/i.test(top.value))
     return { ok: false, reason: "no-receiver-result" }
