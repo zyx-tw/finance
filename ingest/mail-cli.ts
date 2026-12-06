@@ -102,6 +102,7 @@ const count = {
   pdfs: 0,
   inserted: 0,
   duplicates: 0,
+  conflicts: 0,
   skipped: 0,
   notices: 0,
   settled: 0,
@@ -115,6 +116,7 @@ type Posted = {
   status: number
   inserted?: number
   duplicates?: number
+  conflicts?: number
   settled?: number
   replaced?: number
   unmatched?: number
@@ -152,6 +154,7 @@ function outcome(result: Posted): { status: Entry["status"]; reason?: string } {
   if (result.status === 200) {
     count.inserted += result.inserted ?? 0
     count.duplicates += result.duplicates ?? 0
+    count.conflicts += result.conflicts ?? 0
     count.settled += result.settled ?? 0
     count.replaced += result.replaced ?? 0
     count.unmatched += result.unmatched ?? 0

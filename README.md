@@ -73,7 +73,7 @@ Every route takes `Authorization: Bearer <FINANCE_TOKEN>` or a signed-in browser
 
 | Route | Does |
 |-------|------|
-| `POST /api/v1/import` | adds accounts, balances, statements and transactions |
+| `POST /api/v1/import` | adds accounts, balances, statements and transactions; a row whose account and external id are known but whose date, amount or description differ is counted in `conflicts` and left as it was |
 | `POST /api/v1/statements?batch=` | takes a bank's statement PDF as sent (`application/pdf`), opens it with `FINANCE_PDF_PASSWORD`, and imports it only when its rows add up to its own total |
 | `GET /api/v1/batches` | the imports, newest first, with how many of their rows remain |
 | `POST /api/v1/batches/<id>/revert` | takes an import back; a value a later import changed again is kept and counted |

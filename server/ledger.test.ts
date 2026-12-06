@@ -452,6 +452,42 @@ test("bad input to the batch routes is a 4xx, not a crash", async () => {
   expect((await req("/api/v1/batches/%E0%A4%A/revert", { method: "POST" })).status).toBe(404)
 })
 
+describe("revert keeps pairs and claims straight", () => {
+  const month = async (m: string) => (await body(req(`/api/v1/transactions?month=${m}`))) as { account_id: string; amount: number; kind: string }[]
+  const kindOf = async (m: string, account: string, amount: number) => (await month(m)).find(t => t.account_id === account && t.amount === amount)?.kind
+  const revert = (batch: string) => body(req(`/api/v1/batches/${batch}/revert`, { method: "POST" }))
+
+  test("a paired row another batch sent again keeps its pair when the first batch goes (#36)", async () => {
+    await send({ batch: "q-r", transactions: [{ account: "bank", date: "2026-09-05", amount: -1401, description: "行銀跨轉" }] })
+    const x = { account: "card", date: "2026-09-06", amount: 1401, description: "跨行轉入" }
+    await send({ batch: "q-a", transactions: [x] })
+    await send({ batch: "q-b", transactions: [x] })
+    expect(await revert("q-a")).toMatchObject({ handed: 1 })
+    expect(await kindOf("2026-09", "card", 1401)).toBe("transfer")
+    expect(await kindOf("2026-09", "bank", -1401)).toBe("transfer")
+    // The batch that kept the row now takes the pair back with it.
+    await revert("q-b")
+    expect(await kindOf("2026-09", "card", 1401)).toBeUndefined()
+    expect(await kindOf("2026-09", "bank", -1401)).toBe("expense")
+  })
+
+  test("a deposit a later import paired with another withdrawal stays a transfer (#39)", async () => {
+    await send({ batch: "w-b", transactions: [{ account: "card", date: "2026-09-12", amount: 1402, description: "跨行轉入" }] })
+    await send({ batch: "w-a", transactions: [{ account: "bank", date: "2026-09-12", amount: -1402, description: "行銀跨轉" }] })
+    await send({ batch: "w-c", transactions: [{ account: "bank", date: "2026-09-11", amount: -1402, description: "行銀跨轉 2" }] })
+    await revert("w-a")
+    expect(await kindOf("2026-09", "card", 1402)).toBe("transfer")
+    expect((await month("2026-09")).filter(t => t.amount === -1402).map(t => t.kind)).toEqual(["transfer"])
+  })
+
+  test("the same id with other values is a conflict, not a claim (#38)", async () => {
+    await send({ batch: "k-a", transactions: [{ account: "bank", date: "2026-09-20", amount: -100, description: "衝突測試", external_id: "k-1" }] })
+    expect(await body(send({ batch: "k-b", transactions: [{ account: "bank", date: "2026-09-20", amount: -20, description: "衝突測試", external_id: "k-1" }] }))).toMatchObject({ conflicts: 1, duplicates: 0 })
+    expect(await revert("k-a")).toMatchObject({ removed: 1, handed: 0 })
+    expect((await body(req("/api/v1/transactions?q=衝突測試"))).length).toBe(0)
+  })
+})
+
 describe("provisional rows from bank notices", () => {
   const rows = async (q: string) => (await body(req(`/api/v1/transactions?q=${encodeURIComponent(q)}`))) as { id: number; amount: number; kind: string; category: string | null; provisional: boolean }[]
   const notice = (batch: string, date: string, amount: number, description: string, n = 0) =>
