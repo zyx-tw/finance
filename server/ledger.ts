@@ -209,7 +209,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             result.settled++
             continue
           }
-        } else {
+        }
+        // The statement covers the days of the rows it really carries: a conflict widens nothing.
+        const widen = () => {
+          if (provisional) return
           const span = spans.get(account)
           spans.set(account, { from: span && span.from < on ? span.from : on, to: span && span.to > on ? span.to : on })
         }
@@ -218,8 +221,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           const { id } = db.query("select id from transactions where account_id = ? and external_id = ?").get(account, externalId) as { id: number }
           officials.push({ id, account, date: on, amount })
         }
-        if (changes) result.inserted++
-        else {
+        if (changes) {
+          result.inserted++
+          widen()
+        } else {
           const row = db.query("select id, batch, date, amount, description from transactions where account_id = ? and external_id = ?").get(account, externalId) as { id: number; batch: string | null; date: string; amount: number; description: string } | null
           // The same id with other values: not the same row sent again. Counted, and nobody's claim.
           if (row && (row.date !== on || row.amount !== amount || row.description !== description)) {
@@ -227,6 +232,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             continue
           }
           result.duplicates++
+          widen()
           // This batch sent the row too: if the batch that made it is taken back, the row stays with this one.
           if (row && row.batch !== batch) undo("claim", String(row.id), null, { batch })
         }
@@ -332,13 +338,13 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (claim) {
           db.query("update transactions set batch = ? where id = ?").run(claim.batch, id)
           // The row's pair goes with it: the batch that keeps the row now owns both sides' steps.
-          db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and (key = ? or partner = ?)").run(claim.batch, batch, String(id), id)
+          db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(id), id)
           result.handed++
         }
       }
-      /** Whether a row still in the ledger is the partner in a live pair step of another row that is still there. */
+      /** The live pair step of another row still there that names this row as its partner, if any. */
       const pairedElsewhere = (id: number) =>
-        (db.query(`${live} and u.kind = 'row' and u.partner = ?`).all(id) as Step[]).some(s => !gone.has(Number(s.key)) && READ.row(s.key) != null)
+        (db.query(`${live} and u.kind = 'row' and u.partner = ? order by u.seq desc`).all(id) as Step[]).find(s => !gone.has(Number(s.key)) && same(READ.row(s.key), s.after))
       const gone = new Set((db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]).map(r => r.id))
       result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
@@ -373,6 +379,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const claim = db.query(`${live} and u.kind = 'claim' and u.batch != ? and u.key in (${keys.map(() => "?").join(", ")}) order by u.seq desc limit 1`).get(batch, ...keys) as { batch: string } | null
         if (!claim) continue
         db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
+        // Its pair goes with it, as for a row handed over above.
+        if (row.id !== undefined) db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(row.id), row.id as number)
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
       db.query("update settled set batch = (select t.batch from transactions t where t.id = settled.official) where batch = ? and json_extract(row, '$.id') is not null and official in (select id from transactions)").run(batch)
@@ -386,7 +394,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (kind === "row" && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step
         // A row this batch paired that a later import paired with another row stays a transfer.
-        if (kind === "row" && last.partner !== null && pairedElsewhere(Number(key))) {
+        const other = kind === "row" && last.partner !== null ? pairedElsewhere(Number(key)) : undefined
+        if (other) {
+          // The batch that paired the other row owns this side now: taking it back unpairs this row too.
+          db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(other.batch, key, last.before, JSON.stringify(READ.row(key)), Number(other.key))
           result.kept++
           continue
         }

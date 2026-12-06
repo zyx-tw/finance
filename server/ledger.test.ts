@@ -473,11 +473,53 @@ describe("revert keeps pairs and claims straight", () => {
 
   test("a deposit a later import paired with another withdrawal stays a transfer (#39)", async () => {
     await send({ batch: "w-b", transactions: [{ account: "card", date: "2026-09-12", amount: 1402, description: "跨行轉入" }] })
+    const alone = await kindOf("2026-09", "card", 1402)
     await send({ batch: "w-a", transactions: [{ account: "bank", date: "2026-09-12", amount: -1402, description: "行銀跨轉" }] })
     await send({ batch: "w-c", transactions: [{ account: "bank", date: "2026-09-11", amount: -1402, description: "行銀跨轉 2" }] })
     await revert("w-a")
     expect(await kindOf("2026-09", "card", 1402)).toBe("transfer")
     expect((await month("2026-09")).filter(t => t.amount === -1402).map(t => t.kind)).toEqual(["transfer"])
+    // Then its new partner goes too: the deposit is filed as before, not a transfer with no other side.
+    await revert("w-c")
+    expect(await kindOf("2026-09", "card", 1402)).toBe(alone)
+    expect(alone).not.toBe("transfer")
+  })
+
+  test("a withdrawal re-paired with another deposit stands alone once both deposits go (#39)", async () => {
+    await send({ batch: "v-b", transactions: [{ account: "bank", date: "2026-09-15", amount: -1403, description: "行銀跨轉" }] })
+    await send({ batch: "v-a", transactions: [{ account: "card", date: "2026-09-15", amount: 1403, description: "跨行轉入" }] })
+    await send({ batch: "v-c", transactions: [{ account: "card", date: "2026-09-14", amount: 1403, description: "跨行轉入 2" }] })
+    await revert("v-a")
+    expect(await kindOf("2026-09", "bank", -1403)).toBe("transfer")
+    await revert("v-c")
+    expect(await kindOf("2026-09", "bank", -1403)).toBe("expense")
+  })
+
+  test("a settled notice handed to the batch that sent it again takes its pair along", async () => {
+    await send({ batch: "h-w", transactions: [{ account: "bank", date: "2026-08-10", amount: -1404, description: "行銀跨轉" }] })
+    const n = { account: "card", date: "2026-08-10", amount: 1404, description: "暫記轉入", external_id: "notice:h-1:0", provisional: true }
+    await send({ batch: "h-n", transactions: [n] })
+    const alone = (await month("2026-08")).find(t => t.amount === 1404)
+    expect(alone?.kind).toBe("transfer")
+    await send({ batch: "h-s", transactions: [{ account: "card", date: "2026-08-10", amount: 1404, description: "跨行轉入" }] })
+    await send({ batch: "h-r", transactions: [n] })
+    await revert("h-n")
+    await revert("h-s")
+    expect(await kindOf("2026-08", "card", 1404)).toBe("transfer")
+    // The withdrawal goes: the notice that came back stands alone.
+    await revert("h-w")
+    expect(await kindOf("2026-08", "card", 1404)).not.toBe("transfer")
+  })
+
+  test("a withdrawal filed by hand as spending no longer holds its old partner as a transfer", async () => {
+    await send({ batch: "u-b", transactions: [{ account: "card", date: "2026-08-20", amount: 1405, description: "跨行轉入" }] })
+    const alone = await kindOf("2026-08", "card", 1405)
+    await send({ batch: "u-a", transactions: [{ account: "bank", date: "2026-08-20", amount: -1405, description: "行銀跨轉" }] })
+    await send({ batch: "u-c", transactions: [{ account: "bank", date: "2026-08-19", amount: -1405, description: "手動分類測試" }] })
+    const later = (await body(req(`/api/v1/transactions?q=${encodeURIComponent("手動分類測試")}`))) as { id: number }[]
+    expect((await req(`/api/v1/transactions/${later[0].id}`, { method: "PATCH", body: JSON.stringify({ category: "Food" }) })).status).toBe(200)
+    await revert("u-a")
+    expect(await kindOf("2026-08", "card", 1405)).toBe(alone)
   })
 
   test("the same id with other values is a conflict, not a claim (#38)", async () => {
@@ -485,6 +527,17 @@ describe("revert keeps pairs and claims straight", () => {
     expect(await body(send({ batch: "k-b", transactions: [{ account: "bank", date: "2026-09-20", amount: -20, description: "衝突測試", external_id: "k-1" }] }))).toMatchObject({ conflicts: 1, duplicates: 0 })
     expect(await revert("k-a")).toMatchObject({ removed: 1, handed: 0 })
     expect((await body(req("/api/v1/transactions?q=衝突測試"))).length).toBe(0)
+  })
+
+  test("a conflicting row does not stretch the statement over a notice", async () => {
+    await send({ batch: "x-a", transactions: [{ account: "card", date: "2026-07-10", amount: -60, description: "範圍測試", external_id: "x-1" }] })
+    await send({ batch: "x-n", transactions: [{ account: "card", date: "2026-07-14", amount: -51, description: "範圍暫記", external_id: "notice:x-n:0", provisional: true }] })
+    const r = await body(send({ batch: "x-s", transactions: [
+      { account: "card", date: "2026-07-12", amount: -51, description: "範圍對帳" },
+      { account: "card", date: "2026-07-15", amount: -60, description: "範圍測試", external_id: "x-1" },
+    ] }))
+    expect(r).toMatchObject({ conflicts: 1, replaced: 0 })
+    expect((await body(req(`/api/v1/transactions?q=${encodeURIComponent("範圍暫記")}`))).length).toBe(1)
   })
 })
 
