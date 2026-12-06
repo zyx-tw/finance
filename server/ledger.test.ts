@@ -252,3 +252,82 @@ test("the old suggestion column is applied once and never over a hand-set row", 
   db.close()
   expect(() => openDb(path).close()).not.toThrow()
 })
+
+test("a reverted batch leaves the ledger exactly as it was", async () => {
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"), { readonly: true })
+  const dump = () =>
+    JSON.stringify(
+      ["accounts", "balances", "statements"].map(t => db.query(`select * from ${t} order by 1, 2`).all()).concat([db.query("select id, account_id, date, amount, kind, category, category_source from transactions order by id").all()]),
+    )
+  // An older row from another batch, for this batch to pair as a transfer.
+  await body(send({ transactions: [{ account: "bank", date: "2026-07-15", amount: -777, description: "行銀跨轉" }] }))
+  const before = dump()
+  const batch = "mail-test-1"
+  const sent = await body(
+    send({
+      batch,
+      source: "mail",
+      accounts: [
+        { id: "bank", name: "Bank renamed", kind: "deposit" },
+        { id: "fresh", name: "Fresh", kind: "deposit" },
+      ],
+      balances: [
+        { account: "bank", date: "2026-07-31", amount: 1 },
+        { account: "fresh", date: "2026-07-31", amount: 5 },
+      ],
+      statements: [{ account: "card", period: "2026-07", closing_date: "2026-07-18", due_date: "2026-08-03", amount_due: 1 }],
+      transactions: [
+        { account: "card", date: "2026-07-16", amount: 777, description: "轉帳繳款" },
+        { account: "fresh", date: "2026-07-11", amount: 3, description: "利息存入" },
+      ],
+    }),
+  )
+  expect(sent.batch).toBe(batch)
+  expect(sent.inserted).toBe(2)
+  expect(sent.transfers).toBeGreaterThan(0)
+  expect(db.query("select kind from transactions where amount = -77700").get()).toEqual({ kind: "transfer" })
+  expect(dump()).not.toBe(before)
+
+  // A later import moves one value again: revert keeps that one.
+  await body(send({ balances: [{ account: "fresh", date: "2026-07-31", amount: 6 }] }))
+  const listed = await body(req("/api/v1/batches"))
+  expect(listed.find((b: { id: string }) => b.id === batch).rows).toBe(2)
+  const undone = await body(req(`/api/v1/batches/${batch}/revert`, { method: "POST" }))
+  expect(undone).toMatchObject({ batch, removed: 2, kept: 2 })
+  // Everything else is back: the seeded row is an expense again, the bank's name, balance and the card statement are as they were.
+  const rest = JSON.parse(dump())
+  const was = JSON.parse(before)
+  expect(rest[0].filter((a: { id: string }) => a.id !== "fresh")).toEqual(was[0])
+  expect(rest[1].filter((b: { account_id: string }) => b.account_id !== "fresh")).toEqual(was[1])
+  expect(rest.slice(2)).toEqual(was.slice(2))
+  expect(db.query("select kind from transactions where amount = -77700").get()).toEqual({ kind: "expense" })
+  db.close()
+})
+
+test("a batch cannot be reverted twice or reused after a revert", async () => {
+  expect((await req("/api/v1/batches/mail-test-1/revert", { method: "POST" })).status).toBe(409)
+  expect((await send({ batch: "mail-test-1", transactions: [] })).status).toBe(409)
+  expect((await req("/api/v1/batches/nope/revert", { method: "POST" })).status).toBe(404)
+  expect((await send({ batch: "Bad Name", transactions: [] })).status).toBe(422)
+})
+
+test("a batch with no outside change reverts to the same tables", async () => {
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"), { readonly: true })
+  const dump = () => JSON.stringify(["accounts", "balances", "statements", "transactions"].map(t => db.query(`select * from ${t} order by 1, 2`).all()))
+  const before = dump()
+  await body(
+    send({
+      batch: "mail-test-2",
+      accounts: [{ id: "bank", name: "Other name", kind: "deposit" }],
+      balances: [{ account: "bank", date: "2026-07-31", amount: 7 }],
+      statements: [{ account: "card", period: "2026-08", closing_date: "2026-08-18", due_date: null, amount_due: 2 }],
+      transactions: [{ account: "bank", date: "2026-07-12", amount: -9000, description: "轉帳" }],
+    }),
+  )
+  expect(dump()).not.toBe(before)
+  expect(await body(req("/api/v1/batches/mail-test-2/revert", { method: "POST" }))).toMatchObject({ removed: 1, kept: 0 })
+  expect(dump()).toBe(before)
+  db.close()
+})

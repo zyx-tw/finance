@@ -108,6 +108,7 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
       if (path === "/api/v1/accounts") return json(ledger.accounts())
       if (path === "/api/v1/recurring") return json(ledger.recurring())
       if (path === "/api/v1/cards") return json(ledger.cards())
+      if (path === "/api/v1/batches") return json(ledger.batches(q("limit") ? Number(q("limit")) : undefined))
       if (path === "/api/v1/transactions")
         return json(ledger.transactions({ month: q("month"), account: q("account"), category: q("category"), q: q("q"), inbox: q("inbox") === "1", limit: q("limit") ? Number(q("limit")) : undefined }))
     }
@@ -118,9 +119,15 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     }
     if (path === "/api/v1/statements" && req.method === "POST") {
       const parsed = await readStatement(await readBytes(req, MAX_PDF), config.pdfPasswords, extract)
-      const result = importAll(parsed.payload)
+      const result = importAll({ ...parsed.payload, ...(q("batch") ? { batch: q("batch") } : {}) })
       log("statement.imported", { parser: parsed.parser, rows: parsed.payload.transactions.length, inserted: result.inserted, duplicates: result.duplicates })
       return json({ parser: parsed.parser, check: parsed.check!.label, rows: parsed.payload.transactions.length, ...result })
+    }
+    const undo = /^\/api\/v1\/batches\/([^/]+)\/revert$/.exec(path)
+    if (undo && req.method === "POST") {
+      const result = ledger.revert(decodeURIComponent(undo[1]))
+      log("batch.reverted", { removed: result.removed, restored: result.restored, kept: result.kept })
+      return json(result)
     }
     const row = /^\/api\/v1\/transactions\/(\d+)$/.exec(path)
     if (row && req.method === "PATCH") return json(ledger.setCategory(Number(row[1]), await readJson(req)))

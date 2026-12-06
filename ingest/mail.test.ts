@@ -1,0 +1,44 @@
+import { expect, test } from "bun:test"
+import { classify, fromDomain, isBank, verifyOutlookCopy } from "./mail"
+
+// Made-up mail: only the header shapes are real.
+const mail = (lines: string[]) => `${lines.join("\r\n")}\r\n\r\nbody\r\n`
+const MS = "Authentication-Results: mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.1)\r\n smtp.mailfrom=info.examplebank.test; dkim=pass (signature was verified)\r\n header.d=info.esunbank.com;dmarc=pass action=none header.from=info.esunbank.com;compauth=pass reason=100"
+
+test("a bank is its domain or one below it, nothing that only ends the same", () => {
+  expect(isBank("info.esunbank.com")).toBe(true)
+  expect(isBank("esunbank.com")).toBe(true)
+  expect(isBank("fake-esunbank.com")).toBe(false)
+  expect(isBank("esunbank.com.evil.test")).toBe(false)
+})
+
+test("From must hold exactly one address", () => {
+  expect(fromDomain("玉山銀行 <service@info.esunbank.com>")).toBe("info.esunbank.com")
+  expect(fromDomain("a@x.test, b@y.test")).toBeNull()
+  expect(fromDomain(undefined)).toBeNull()
+})
+
+test("Microsoft's own result at the top, passing DMARC for the From domain, is a bank's mail", () => {
+  expect(verifyOutlookCopy(mail([MS, "From: <service@info.esunbank.com>", "Subject: x"]))).toEqual({ ok: true, domain: "info.esunbank.com" })
+})
+
+test("a result lower down, a failed DMARC or another domain is not", () => {
+  // A forged result under a real one that fails.
+  const failing = MS.replace("dmarc=pass", "dmarc=fail")
+  expect(verifyOutlookCopy(mail([failing, MS, "From: <service@info.esunbank.com>"]))).toEqual({ ok: false, reason: "dmarc" })
+  // A forged result with nothing from Microsoft above it.
+  expect(verifyOutlookCopy(mail(["Received: from x", MS.replace("mx.microsoft.com", "mx.evil.test"), MS, "From: <service@info.esunbank.com>"]))).toEqual({ ok: false, reason: "no-receiver-result" })
+  // DMARC passed for another domain than the one shown in From.
+  expect(verifyOutlookCopy(mail([MS.replaceAll("info.esunbank.com", "mailer.evil.test"), "From: <service@info.esunbank.com>"]))).toEqual({ ok: false, reason: "dmarc-domain" })
+  // Not a bank at all, or two From headers.
+  expect(verifyOutlookCopy(mail([MS, "From: <a@shop.test>"]))).toEqual({ ok: false, reason: "not-a-bank" })
+  expect(verifyOutlookCopy(mail([MS, "From: <service@info.esunbank.com>", "From: <a@shop.test>"]))).toEqual({ ok: false, reason: "from" })
+})
+
+test("a statement needs its PDF; sign-in alerts and offers are skipped", () => {
+  expect(classify("某銀行2026年11月綜合對帳單", 1)).toBe("statement")
+  expect(classify("某銀行綜合對帳單", 0)).toBe("skip")
+  expect(classify("某銀行消費彙整通知", 0)).toBe("notice")
+  expect(classify("行動銀行成功登入通知", 0)).toBe("skip")
+  expect(classify("限時優惠", 1)).toBe("skip")
+})

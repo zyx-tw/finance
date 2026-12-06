@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { CATEGORIES, categorize, merchantOf, normalize } from "./categories"
 import type { Placed, Unsorted } from "./ai"
 import type { Db } from "./db"
@@ -24,6 +24,8 @@ export type Tx = {
   category_source: string | null
 }
 
+/** A batch id: what an importer names its import, or what the server names it. */
+const BATCH = /^[a-z0-9][a-z0-9.:_-]*$/
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
 const cents = (value: unknown, field: string) => {
   if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1e11) throw new HttpError(422, `${field} must be a number`)
@@ -82,7 +84,12 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
   function importAll(body: Record<string, unknown>) {
     const source = body.source === undefined ? "" : text(body.source, "source")
     const now = Date.now()
-    const result = { accounts: 0, balances: 0, statements: 0, inserted: 0, duplicates: 0, transfers: 0 }
+    const batch = body.batch === undefined ? `import-${now}-${randomBytes(4).toString("hex")}` : text(body.batch, "batch", 64)
+    if (!BATCH.test(batch)) throw new HttpError(422, "batch must be lower case letters, digits, '.', ':', '_' and '-'")
+    const result = { batch, accounts: 0, balances: 0, statements: 0, inserted: 0, duplicates: 0, transfers: 0 }
+    // What this batch changed outside its own rows, to put back on revert.
+    const undo = (kind: "account" | "balance" | "statement" | "row", key: string, before: unknown, after: unknown) =>
+      db.query("insert into batch_undo (batch, kind, key, before, after) values (?, ?, ?, ?, ?)").run(batch, kind, key, before == null ? null : JSON.stringify(before), JSON.stringify(after))
     const kinds = new Map<string, string>()
     const accountKind = (id: string) => {
       if (!kinds.has(id)) {
@@ -94,23 +101,28 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     }
 
     db.transaction(() => {
+      const known = db.query("select reverted_at from batches where id = ?").get(batch) as { reverted_at: number | null } | null
+      if (known?.reverted_at) throw new HttpError(409, "this batch was reverted; send a new batch")
+      if (!known) db.query("insert into batches (id, source, created_at) values (?, ?, ?)").run(batch, source, now)
       for (const [i, a] of list(body.accounts, "accounts").entries()) {
         const id = text(a.id, `accounts[${i}].id`, 64)
         if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new HttpError(422, `accounts[${i}].id must be lower case letters, digits and hyphens`)
         if (!KINDS.includes(a.kind as (typeof KINDS)[number])) throw new HttpError(422, `accounts[${i}].kind must be one of ${KINDS.join(", ")}`)
+        const before = db.query("select name, kind, institution from accounts where id = ?").get(id)
         db.query(
           "insert into accounts (id, name, kind, institution, currency, created_at) values (?, ?, ?, ?, ?, ?) on conflict(id) do update set name = excluded.name, kind = excluded.kind, institution = excluded.institution",
         ).run(id, text(a.name, `accounts[${i}].name`), a.kind as string, a.institution === undefined ? "" : text(a.institution, `accounts[${i}].institution`), "TWD", now)
+        undo("account", id, before, db.query("select name, kind, institution from accounts where id = ?").get(id))
         result.accounts++
       }
       for (const [i, b] of list(body.balances, "balances").entries()) {
         const account = text(b.account, `balances[${i}].account`, 64)
         accountKind(account)
-        db.query("insert into balances (account_id, date, amount) values (?, ?, ?) on conflict(account_id, date) do update set amount = excluded.amount").run(
-          account,
-          date(b.date, `balances[${i}].date`),
-          cents(b.amount, `balances[${i}].amount`),
-        )
+        const on = date(b.date, `balances[${i}].date`)
+        const amount = cents(b.amount, `balances[${i}].amount`)
+        const before = db.query("select amount from balances where account_id = ? and date = ?").get(account, on)
+        db.query("insert into balances (account_id, date, amount) values (?, ?, ?) on conflict(account_id, date) do update set amount = excluded.amount").run(account, on, amount)
+        undo("balance", JSON.stringify([account, on]), before, { amount })
         result.balances++
       }
       for (const [i, s] of list(body.statements, "statements").entries()) {
@@ -118,15 +130,18 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         accountKind(account)
         const period = text(s.period, `statements[${i}].period`, 7)
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new HttpError(422, `statements[${i}].period must be YYYY-MM`)
+        const STATEMENT = "select closing_date, due_date, amount_due from statements where account_id = ? and period = ?"
+        const before = db.query(STATEMENT).get(account, period)
         db.query(
           "insert into statements (account_id, period, closing_date, due_date, amount_due) values (?, ?, ?, ?, ?) on conflict(account_id, period) do update set closing_date = excluded.closing_date, due_date = excluded.due_date, amount_due = excluded.amount_due",
         ).run(account, period, date(s.closing_date, `statements[${i}].closing_date`), s.due_date == null ? null : date(s.due_date, `statements[${i}].due_date`), cents(s.amount_due, `statements[${i}].amount_due`))
+        undo("statement", JSON.stringify([account, period]), before, db.query(STATEMENT).get(account, period))
         result.statements++
       }
       // Two equal purchases on one day are two rows: the nth equal row in a payload gets n in its id.
       const seen = new Map<string, number>()
       const insert = db.query(
-        "insert or ignore into transactions (account_id, date, posted_date, amount, description, merchant, kind, category, category_source, external_id, source, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert or ignore into transactions (account_id, date, posted_date, amount, description, merchant, kind, category, category_source, external_id, source, batch, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       for (const [i, t] of list(body.transactions, "transactions").entries()) {
         const account = text(t.account, `transactions[${i}].account`, 64)
@@ -153,13 +168,84 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           category ? "rule" : null,
           externalId,
           source,
+          batch,
           now,
         ).changes
         if (changes) result.inserted++
         else result.duplicates++
       }
       follow()
-      result.transfers = pairTransfers()
+      // Rows of other batches that this import turns into transfers go back on revert.
+      result.transfers = pairTransfers(row => {
+        if (row.batch !== batch) undo("row", String(row.id), { kind: row.kind, category: row.category, category_source: row.category_source }, { kind: "transfer", category: null, category_source: null })
+      })
+    })()
+    return result
+  }
+
+  /** The imports, newest first, with how many of their rows are still in the ledger. */
+  function batches(limit = 100) {
+    return db
+      .query("select b.id, b.source, b.created_at, b.reverted_at, (select count(*) from transactions t where t.batch = b.id) as rows from batches b order by b.created_at desc, b.id desc limit ?")
+      .all(Math.min(Math.max(limit, 1), 1000))
+  }
+
+  /**
+   * Takes a whole import back: its rows go, and what it changed elsewhere (an
+   * account, a balance, a statement, a row it paired as a transfer) returns to
+   * what it was. A value something later changed again is left as it is, and
+   * counted in `kept`.
+   */
+  function revert(batch: string) {
+    const found = db.query("select reverted_at from batches where id = ?").get(batch) as { reverted_at: number | null } | null
+    if (!found) throw new HttpError(404, "no such batch")
+    if (found.reverted_at) throw new HttpError(409, "this batch was already reverted")
+    const result = { batch, removed: 0, restored: 0, kept: 0 }
+    db.transaction(() => {
+      result.removed = db.query("delete from transactions where batch = ?").run(batch).changes
+      const steps = db.query("select kind, key, before, after from batch_undo where batch = ? order by seq desc").all(batch) as { kind: string; key: string; before: string | null; after: string }[]
+      const same = (now: unknown, then: string) => now !== null && JSON.stringify(now) === then
+      for (const step of steps) {
+        const before = step.before === null ? null : JSON.parse(step.before)
+        let done = false
+        if (step.kind === "balance") {
+          const [account, on] = JSON.parse(step.key) as [string, string]
+          if (same(db.query("select amount from balances where account_id = ? and date = ?").get(account, on), step.after)) {
+            if (before) db.query("update balances set amount = ? where account_id = ? and date = ?").run(before.amount, account, on)
+            else db.query("delete from balances where account_id = ? and date = ?").run(account, on)
+            done = true
+          }
+        } else if (step.kind === "statement") {
+          const [account, period] = JSON.parse(step.key) as [string, string]
+          if (same(db.query("select closing_date, due_date, amount_due from statements where account_id = ? and period = ?").get(account, period), step.after)) {
+            if (before) db.query("update statements set closing_date = ?, due_date = ?, amount_due = ? where account_id = ? and period = ?").run(before.closing_date, before.due_date, before.amount_due, account, period)
+            else db.query("delete from statements where account_id = ? and period = ?").run(account, period)
+            done = true
+          }
+        } else if (step.kind === "row") {
+          if (same(db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)), step.after)) {
+            db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(before.kind, before.category, before.category_source, Number(step.key))
+            done = true
+          }
+        } else if (step.kind === "account") {
+          if (same(db.query("select name, kind, institution from accounts where id = ?").get(step.key), step.after)) {
+            if (before) {
+              db.query("update accounts set name = ?, kind = ?, institution = ? where id = ?").run(before.name, before.kind, before.institution, step.key)
+              done = true
+            } else {
+              // An account the batch made goes only when nothing else uses it.
+              const used = db.query("select (select count(*) from transactions where account_id = ?1) + (select count(*) from balances where account_id = ?1) + (select count(*) from statements where account_id = ?1) as n").get(step.key) as { n: number }
+              if (used.n === 0) {
+                db.query("delete from accounts where id = ?").run(step.key)
+                done = true
+              }
+            }
+          }
+        }
+        if (done) result.restored++
+        else result.kept++
+      }
+      db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
     })()
     return result
   }
@@ -178,10 +264,11 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
    * moves money (TRANSFER_WORDS). Equal sums alone are not enough: a 1,000
    * purchase and a 1,000 refund or bonus must stay what they are. Each row pairs once.
    */
-  function pairTransfers() {
+  type Paired = Pick<Tx, "id" | "account_id" | "date" | "amount" | "kind" | "description" | "category" | "category_source"> & { batch: string | null }
+  function pairTransfers(changed?: (row: Paired) => void) {
     const rows = db
-      .query("select id, account_id, date, amount, kind, description from transactions where category_source is not 'user' and kind in ('expense', 'income', 'transfer') order by date, id")
-      .all() as Pick<Tx, "id" | "account_id" | "date" | "amount" | "kind" | "description">[]
+      .query("select id, account_id, date, amount, kind, description, category, category_source, batch from transactions where category_source is not 'user' and kind in ('expense', 'income', 'transfer') order by date, id")
+      .all() as Paired[]
     const ins = rows.filter(r => r.amount > 0)
     const used = new Set<number>()
     let paired = 0
@@ -192,6 +279,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       used.add(match.id)
       for (const row of [out, match]) {
         if (row.kind === "transfer") continue
+        changed?.(row)
         db.query("update transactions set kind = 'transfer', category = null, category_source = null where id = ?").run(row.id)
         paired++
       }
@@ -473,7 +561,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     })
   }
 
-  return { importAll, accounts, summary, transactions, setCategory, recurring, cards, unsorted, sort, settle }
+  return { importAll, batches, revert, accounts, summary, transactions, setCategory, recurring, cards, unsorted, sort, settle }
 }
 
 export type Ledger = ReturnType<typeof createLedger>
