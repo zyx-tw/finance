@@ -18,7 +18,7 @@ You send it your statements. It shows your net worth, where each month's money w
 - **No review**: every row counts the moment it is imported. Money sent to someone else's account is spending; a row nothing can place is Income or Other by its sign. The built-in rules and Claude give it a category or mark it a transfer; change one row and the merchant's other rows follow. Claude sees the merchant name, one description, whether money came in or went out and the kind of account, with account numbers, dates and amounts scrubbed out.
 - **Batches**: every import is one batch, and one call takes a whole batch back: its rows go, and the balances, statements and transfers it changed return to what they were.
 - **Bank mail**: on kilo, a runner reads bank mail from the local satchel archive after each sync and posts the statement PDFs. It trusts only mail that Microsoft checked on arrival.
-- **Provisional rows**: a bank's notice of a charge or a transfer counts at once, marked 暫記. The statement's row for the same account and amount within 3 days replaces it; a notice row the statement does not cover stays and is counted.
+- **Provisional rows**: a bank's notice of a charge or a transfer counts at once, marked provisional in the app. The statement's row for the same account and amount within 3 days replaces it; a notice row the statement does not cover stays and is counted.
 - **MCP**: 9 tools at `/mcp` for an agent to read the ledger, import into it and revert an import.
 
 ## Quick start
