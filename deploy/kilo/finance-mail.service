@@ -1,0 +1,11 @@
+[Unit]
+Description=finance-mail: bank mail from the local satchel archive into finance
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/bun %h/.local/opt/finance-mail/ingest/mail-cli.ts
+Nice=10
+MemoryMax=512M
+TimeoutStartSec=30min

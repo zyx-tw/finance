@@ -2,9 +2,19 @@
 // Pure functions only: the runner that reads the archive and posts is mail-cli.ts.
 
 /** The banks whose mail may become ledger rows. A sender must be one of these domains or below one. */
-export const BANK_DOMAINS = ["cathaybk.com.tw", "esunbank.com", "taishinbank.com.tw", "sinopac.com", "banksinopac.com.tw", "taipeifubon.com.tw", "nextbank.com.tw", "sinotrade.com.tw"]
+export const BANK_DOMAINS = [
+  "cathaybk.com.tw",
+  "esunbank.com",
+  "taishinbank.com.tw",
+  "sinopac.com",
+  "banksinopac.com.tw",
+  "taipeifubon.com.tw",
+  "nextbank.com.tw",
+  "sinotrade.com.tw",
+]
 
-export const isBank = (domain: string) => BANK_DOMAINS.some(d => domain === d || domain.endsWith(`.${d}`))
+export const isBank = (domain: string) =>
+  BANK_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))
 
 /** Header lines in order, folded lines joined, names lower case. Only the header block is read. */
 export function headers(raw: string): { name: string; value: string }[] {
@@ -12,9 +22,9 @@ export function headers(raw: string): { name: string; value: string }[] {
   const block = (end < 0 ? raw : raw.slice(0, end)).replace(/\r?\n[ \t]+/g, " ")
   return block
     .split(/\r?\n/)
-    .map(line => /^([!-9;-~]+):\s*(.*)$/.exec(line))
+    .map((line) => /^([!-9;-~]+):\s*(.*)$/.exec(line))
     .filter((m): m is RegExpExecArray => m !== null)
-    .map(m => ({ name: m[1].toLowerCase(), value: m[2].trim() }))
+    .map((m) => ({ name: m[1].toLowerCase(), value: m[2].trim() }))
 }
 
 /** The domain of the single address in a From header, or null when there is not exactly one. */
@@ -22,10 +32,14 @@ export function fromDomain(from: string | undefined): string | null {
   if (!from) return null
   const addresses = from.match(/[^\s<>"@,]+@[^\s<>"@,]+/g) ?? []
   if (addresses.length !== 1) return null
-  return addresses[0].split("@")[1].replace(/[>.]+$/, "").toLowerCase()
+  return addresses[0]
+    .split("@")[1]
+    .replace(/[>.]+$/, "")
+    .toLowerCase()
 }
 
-export type Verdict = { ok: true; domain: string } | { ok: false; reason: string }
+export type Verdict =
+  { ok: true; domain: string } | { ok: false; reason: string }
 
 /**
  * Whether a copy fetched from the Outlook mailbox really came from a bank.
@@ -36,16 +50,21 @@ export type Verdict = { ok: true; domain: string } | { ok: false; reason: string
  */
 export function verifyOutlookCopy(raw: string): Verdict {
   const all = headers(raw)
-  const froms = all.filter(h => h.name === "from")
+  const froms = all.filter((h) => h.name === "from")
   if (froms.length !== 1) return { ok: false, reason: "from" }
   const domain = fromDomain(froms[0].value)
   if (!domain) return { ok: false, reason: "from" }
   if (!isBank(domain)) return { ok: false, reason: "not-a-bank" }
-  const top = all.find(h => h.name === "authentication-results")
-  if (!top || !/^mx\.microsoft\.com\b/i.test(top.value)) return { ok: false, reason: "no-receiver-result" }
-  const dmarc = /(?:^|;)\s*dmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(top.value)
-  if (!dmarc || dmarc[1].toLowerCase() !== "pass") return { ok: false, reason: "dmarc" }
-  if (dmarc[2].toLowerCase() !== domain) return { ok: false, reason: "dmarc-domain" }
+  const top = all.find((h) => h.name === "authentication-results")
+  if (!top || !/^mx\.microsoft\.com\b/i.test(top.value))
+    return { ok: false, reason: "no-receiver-result" }
+  const dmarc = /(?:^|;)\s*dmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(
+    top.value
+  )
+  if (!dmarc || dmarc[1].toLowerCase() !== "pass")
+    return { ok: false, reason: "dmarc" }
+  if (dmarc[2].toLowerCase() !== domain)
+    return { ok: false, reason: "dmarc-domain" }
   return { ok: true, domain }
 }
 
@@ -58,6 +77,11 @@ export type Kind = "statement" | "notice" | "skip"
  */
 export function classify(subject: string, pdfs: number): Kind {
   if (pdfs > 0 && /對帳單|電子帳單/.test(subject)) return "statement"
-  if (/消費彙整通知|交易扣款成功|交易即時訊息通知|每日帳務訊息通知|繳款入帳彙整通知/.test(subject)) return "notice"
+  if (
+    /消費彙整通知|交易扣款成功|交易即時訊息通知|每日帳務訊息通知|繳款入帳彙整通知/.test(
+      subject
+    )
+  )
+    return "notice"
   return "skip"
 }

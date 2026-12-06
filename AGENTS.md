@@ -3,14 +3,14 @@
 ## Layout
 
 - `server/`: the Bun server. `app.ts` routes and checks who is asking, `auth.ts` makes sessions from auth.zyx.tw's signed token (`gate.ts` is a copy of `zyx-tw/auth/client/gate.ts`; change it there), `ledger.ts` holds the import, the summary and the detection of recurring charges and card cycles, `categories.ts` the built-in category rules, `mcp.ts` the MCP tools.
-- `ingest/`: statement text to an import payload, one parser per bank layout, and the CLI that posts it. `server/statements.ts` runs the same parsers on a PDF posted to `/api/v1/statements`, after qpdf and pdftotext.
+- `ingest/`: statement text to an import payload, one parser per bank layout, and the CLI that posts it. `mail.ts` and `mail-cli.ts` read bank mail from kilo's satchel archive; `deploy/kilo/` installs them there. `server/statements.ts` runs the same parsers on a PDF posted to `/api/v1/statements`, after qpdf and pdftotext.
 - `src/`: the React app (`finance.tsx`). The shell and `components/ui` come from ui.zyx.tw; do not edit `components/ui`.
 - `deploy/`: the release bundle, its smoke test, the start script, the unit hardening and the env file shape.
 
 ## Rules
 
 - Money is an integer in cents in the database and a plain number in the API. A negative amount left the account. A card's debt is a negative balance.
-- An import is safe to repeat. Never insert a transaction outside `importAll`.
+- An import is safe to repeat. Never insert a transaction outside `importAll`. Every import is a batch: whatever `importAll` changes outside its own rows is written to `batch_undo` first, so `revert` can put it back.
 - A parser reports the statement's own total beside the sum of its rows. The CLI does not post a statement whose totals differ. Add a parser only with that check.
 - Real statements and their text never go in git. Tests use made-up statements.
 - Nobody reviews rows. Every row counts on import: income or spending by its sign, unless it is a transfer. A transfer is money between the ledger's own accounts (`pairTransfers`); money sent to an account number outside it, a friend's or a landlord's, is spending. A row the model cannot place is Income when money came in and Other when it went out, so no row stays uncategorized.
