@@ -252,3 +252,202 @@ test("the old suggestion column is applied once and never over a hand-set row", 
   db.close()
   expect(() => openDb(path).close()).not.toThrow()
 })
+
+test("a reverted batch leaves the ledger exactly as it was", async () => {
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"), { readonly: true })
+  const dump = () =>
+    JSON.stringify(
+      ["accounts", "balances", "statements"].map(t => db.query(`select * from ${t} order by 1, 2`).all()).concat([db.query("select id, account_id, date, amount, kind, category, category_source from transactions order by id").all()]),
+    )
+  // An older row from another batch, for this batch to pair as a transfer.
+  await body(send({ transactions: [{ account: "bank", date: "2026-07-15", amount: -777, description: "行銀跨轉" }] }))
+  const before = dump()
+  const batch = "mail-test-1"
+  const sent = await body(
+    send({
+      batch,
+      source: "mail",
+      accounts: [
+        { id: "bank", name: "Bank renamed", kind: "deposit" },
+        { id: "fresh", name: "Fresh", kind: "deposit" },
+      ],
+      balances: [
+        { account: "bank", date: "2026-07-31", amount: 1 },
+        { account: "fresh", date: "2026-07-31", amount: 5 },
+      ],
+      statements: [{ account: "card", period: "2026-07", closing_date: "2026-07-18", due_date: "2026-08-03", amount_due: 1 }],
+      transactions: [
+        { account: "card", date: "2026-07-16", amount: 777, description: "轉帳繳款" },
+        { account: "fresh", date: "2026-07-11", amount: 3, description: "利息存入" },
+      ],
+    }),
+  )
+  expect(sent.batch).toBe(batch)
+  expect(sent.inserted).toBe(2)
+  expect(sent.transfers).toBeGreaterThan(0)
+  expect(db.query("select kind from transactions where amount = -77700").get()).toEqual({ kind: "transfer" })
+  expect(dump()).not.toBe(before)
+
+  // A later import moves one value again: revert keeps that one.
+  await body(send({ balances: [{ account: "fresh", date: "2026-07-31", amount: 6 }] }))
+  const listed = await body(req("/api/v1/batches"))
+  expect(listed.find((b: { id: string }) => b.id === batch).rows).toBe(2)
+  const undone = await body(req(`/api/v1/batches/${batch}/revert`, { method: "POST" }))
+  // The later import owns the balance of "fresh" now, and the account stays because that balance uses it: 2 values kept.
+  expect(undone).toMatchObject({ batch, removed: 2, kept: 2 })
+  // Everything else is back: the seeded row is an expense again, the bank's name, balance and the card statement are as they were.
+  const rest = JSON.parse(dump())
+  const was = JSON.parse(before)
+  expect(rest[0].filter((a: { id: string }) => a.id !== "fresh")).toEqual(was[0])
+  expect(rest[1].filter((b: { account_id: string }) => b.account_id !== "fresh")).toEqual(was[1])
+  expect(rest.slice(2)).toEqual(was.slice(2))
+  expect(db.query("select kind from transactions where amount = -77700").get()).toEqual({ kind: "expense" })
+  db.close()
+})
+
+test("a batch cannot be reverted twice or reused after a revert", async () => {
+  expect((await req("/api/v1/batches/mail-test-1/revert", { method: "POST" })).status).toBe(409)
+  expect((await send({ batch: "mail-test-1", transactions: [] })).status).toBe(409)
+  expect((await req("/api/v1/batches/nope/revert", { method: "POST" })).status).toBe(404)
+  expect((await send({ batch: "Bad Name", transactions: [] })).status).toBe(422)
+})
+
+test("a batch with no outside change reverts to the same tables", async () => {
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"), { readonly: true })
+  const dump = () => JSON.stringify(["accounts", "balances", "statements", "transactions"].map(t => db.query(`select * from ${t} order by 1, 2`).all()))
+  const before = dump()
+  await body(
+    send({
+      batch: "mail-test-2",
+      accounts: [{ id: "bank", name: "Other name", kind: "deposit" }],
+      balances: [{ account: "bank", date: "2026-07-31", amount: 7 }],
+      statements: [{ account: "card", period: "2026-08", closing_date: "2026-08-18", due_date: null, amount_due: 2 }],
+      transactions: [{ account: "bank", date: "2026-07-12", amount: -9000, description: "轉帳" }],
+    }),
+  )
+  expect(dump()).not.toBe(before)
+  expect(await body(req("/api/v1/batches/mail-test-2/revert", { method: "POST" }))).toMatchObject({ removed: 1, kept: 0 })
+  expect(dump()).toBe(before)
+  db.close()
+})
+
+test("revert follows each value's history, not only its current value", async () => {
+  const bal = async () => (await body(req("/api/v1/accounts"))).find((a: { id: string }) => a.id === "bank").balance
+  const put = (batch: string, amount: number) => send({ batch, balances: [{ account: "bank", date: "2026-09-30", amount }] })
+  const revert = (batch: string) => body(req(`/api/v1/batches/${batch}/revert`, { method: "POST" }))
+  // A, B and C write 10, 20 and 10 to a balance nobody had: taking A back leaves C's.
+  await put("h-a", 10)
+  await put("h-b", 20)
+  await put("h-c", 10)
+  await revert("h-a")
+  expect(await bal()).toBe(10)
+  // Then C and B go: nothing any live batch wrote is left, so the balance is gone.
+  await revert("h-c")
+  expect(await bal()).toBe(20)
+  await revert("h-b")
+  expect((await bal()) === 20).toBe(false)
+  // 5 before, A writes 10, B writes 20; A then B go: back to 5, never to A's 10.
+  await put("h-d", 5)
+  await put("h-e", 10)
+  await put("h-f", 20)
+  await revert("h-e")
+  await revert("h-f")
+  expect(await bal()).toBe(5)
+})
+
+test("taking back either side of a transfer unpairs the other", async () => {
+  const kind = async (amount: number) => (await body(req("/api/v1/transactions?month=2026-10"))).find((t: { amount: number }) => t.amount === amount)?.kind
+  await send({ batch: "p-out", transactions: [{ account: "bank", date: "2026-10-03", amount: -2500, description: "行銀跨轉" }] })
+  await send({ batch: "p-in", transactions: [{ account: "card", date: "2026-10-04", amount: 2500, description: "跨行轉入" }] })
+  expect(await kind(-2500)).toBe("transfer")
+  expect(await kind(2500)).toBe("transfer")
+  await body(req("/api/v1/batches/p-out/revert", { method: "POST" }))
+  expect(await kind(-2500)).toBeUndefined()
+  // The card payment is no longer half of a transfer: it is filed as it was when it came in.
+  const back = await body(req("/api/v1/transactions?month=2026-10"))
+  expect(back.find((t: { amount: number }) => t.amount === 2500).kind).toBe("expense")
+})
+
+test("a merchant choice that reaches an older row comes back off on revert", async () => {
+  await send({ batch: "f-old", transactions: [{ account: "bank", date: "2026-10-10", amount: -300, description: "測試商店甲" }] })
+  const old = (await body(req("/api/v1/transactions?q=測試商店甲")))[0]
+  // A row of the same merchant, set by hand to a transfer, after the older one came in without a category.
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"))
+  db.query("update transactions set category = null, category_source = null where id = ?").run(old.id)
+  await send({ batch: "f-hand", transactions: [{ account: "bank", date: "2026-10-11", amount: -400, description: "測試商店甲" }] })
+  const hand = (await body(req("/api/v1/transactions?q=測試商店甲"))).find((t: { amount: number }) => t.amount === -400)
+  await req(`/api/v1/transactions/${hand.id}`, { method: "PATCH", body: JSON.stringify({ kind: "transfer" }) })
+  db.query("update transactions set kind = 'expense', category = null, category_source = null where id = ?").run(old.id)
+  const empty = await body(send({ batch: "f-empty", transactions: [] }))
+  expect(empty.inserted).toBe(0)
+  expect(db.query("select kind from transactions where id = ?").get(old.id)).toEqual({ kind: "transfer" })
+  expect(await body(req("/api/v1/batches/f-empty/revert", { method: "POST" }))).toMatchObject({ restored: 1 })
+  expect(db.query("select kind, category_source from transactions where id = ?").get(old.id)).toEqual({ kind: "expense", category_source: null })
+  db.close()
+})
+
+test("a reverted batch's ids are never given to new rows", async () => {
+  await send({ batch: "i-a", transactions: [{ account: "bank", date: "2026-10-20", amount: -11, description: "編號測試" }] })
+  const first = (await body(req("/api/v1/transactions?q=編號測試")))[0].id
+  await body(req("/api/v1/batches/i-a/revert", { method: "POST" }))
+  await send({ batch: "i-b", transactions: [{ account: "bank", date: "2026-10-21", amount: -12, description: "編號測試二" }] })
+  const second = (await body(req("/api/v1/transactions?q=編號測試二")))[0].id
+  expect(second).toBeGreaterThan(first)
+  // A stale edit of the old id finds nothing.
+  expect((await req(`/api/v1/transactions/${first}`, { method: "PATCH", body: JSON.stringify({ category: "Food" }) })).status).toBe(404)
+})
+
+test("a row another batch sent again stays when the first batch goes", async () => {
+  const row = { account: "bank", date: "2026-10-25", amount: -66, description: "重送測試" }
+  await send({ batch: "c-a", transactions: [row] })
+  expect((await body(send({ batch: "c-b", transactions: [row] }))).duplicates).toBe(1)
+  expect(await body(req("/api/v1/batches/c-a/revert", { method: "POST" }))).toMatchObject({ removed: 0, handed: 1 })
+  expect((await body(req("/api/v1/transactions?q=重送測試"))).length).toBe(1)
+  expect(await body(req("/api/v1/batches/c-b/revert", { method: "POST" }))).toMatchObject({ removed: 1 })
+  expect((await body(req("/api/v1/transactions?q=重送測試"))).length).toBe(0)
+})
+
+test("a row stays while any batch still in place sent it", async () => {
+  const row = { account: "bank", date: "2026-10-26", amount: -67, description: "三批重送" }
+  await send({ batch: "d-a", transactions: [row] })
+  await send({ batch: "d-b", transactions: [row] })
+  await send({ batch: "d-c", transactions: [row] })
+  await body(req("/api/v1/batches/d-a/revert", { method: "POST" }))
+  // d-c held the row; it passes to d-b, which still sent it.
+  expect(await body(req("/api/v1/batches/d-c/revert", { method: "POST" }))).toMatchObject({ removed: 0, handed: 1 })
+  expect((await body(req("/api/v1/transactions?q=三批重送"))).length).toBe(1)
+  expect(await body(req("/api/v1/batches/d-b/revert", { method: "POST" }))).toMatchObject({ removed: 1, handed: 0 })
+  expect((await body(req("/api/v1/transactions?q=三批重送"))).length).toBe(0)
+})
+
+test("a revert removes the accounts its batch made, after their balances", async () => {
+  await send({
+    batch: "n-a",
+    accounts: [{ id: "n-new", name: "New", kind: "deposit" }],
+    balances: [{ account: "n-new", date: "2026-07-31", amount: 5 }],
+  })
+  expect(await body(req("/api/v1/batches/n-a/revert", { method: "POST" }))).toMatchObject({ kept: 0 })
+  expect((await body(req("/api/v1/accounts"))).some((a: { id: string }) => a.id === "n-new")).toBe(false)
+})
+
+test("a revert stops at a value set outside any import", async () => {
+  const put = (batch: string, amount: number) => send({ batch, balances: [{ account: "bank", date: "2026-11-30", amount }] })
+  await put("o-a", 10)
+  await body(req("/api/v1/batches/o-a/revert", { method: "POST" }))
+  // Someone sets the balance by hand, then a batch writes over it.
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(join(dir, "data", "finance.db"))
+  db.query("insert into balances (account_id, date, amount) values ('bank', '2026-11-30', 4200)").run()
+  await put("o-b", 30)
+  expect(await body(req("/api/v1/batches/o-b/revert", { method: "POST" }))).toMatchObject({ restored: 1 })
+  expect(db.query("select amount from balances where account_id = 'bank' and date = '2026-11-30'").get()).toEqual({ amount: 4200 })
+  db.close()
+})
+
+test("bad input to the batch routes is a 4xx, not a crash", async () => {
+  expect((await req("/api/v1/batches?limit=abc")).status).toBe(200)
+  expect((await req("/api/v1/batches/%E0%A4%A/revert", { method: "POST" })).status).toBe(404)
+})

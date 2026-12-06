@@ -16,7 +16,9 @@ You send it your statements. It shows your net worth, where each month's money w
 - **Card cycles**: closing day, due day, the day you usually pay, and the next due date.
 - **Transfers**: money that leaves one account and reaches another counts once, not as a cost.
 - **No review**: every row counts the moment it is imported. Money sent to someone else's account is spending; a row nothing can place is Income or Other by its sign. The built-in rules and Claude give it a category or mark it a transfer; change one row and the merchant's other rows follow. Claude sees the merchant name, one description, whether money came in or went out and the kind of account, with account numbers, dates and amounts scrubbed out.
-- **MCP**: 7 tools at `/mcp` for an agent to read the ledger and import into it.
+- **Batches**: every import is one batch, and one call takes a whole batch back: its rows go, and the balances, statements and transfers it changed return to what they were.
+- **Bank mail**: on kilo, a runner reads bank mail from the local satchel archive after each sync and posts the statement PDFs. It trusts only mail that Microsoft checked on arrival.
+- **MCP**: 9 tools at `/mcp` for an agent to read the ledger, import into it and revert an import.
 
 ## Quick start
 
@@ -49,7 +51,18 @@ Any other source posts JSON to `/api/v1/import`:
 }
 ```
 
-A negative amount left the account. A card's debt is a negative balance. Dates are `YYYY-MM-DD`.
+A negative amount left the account. A card's debt is a negative balance. Dates are `YYYY-MM-DD`. Add `"batch": "<name>"` to name the import; without it the server names it, and every answer returns the name.
+
+### Bank mail
+
+`ingest/mail-cli.ts` runs on kilo after each satchel sync and never connects to a mail server:
+
+```sh
+deploy/kilo/install.sh                                   # checkout, unit, drop-in after satchel-sync
+bun ingest/mail-cli.ts --since 2026-09-01 --dry-run      # counts only, posts nothing
+```
+
+It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. Each run posts under one batch named `mail-<time>`. Mail it cannot import goes to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
 
 ## API
 
@@ -58,7 +71,9 @@ Every route takes `Authorization: Bearer <FINANCE_TOKEN>` or a signed-in browser
 | Route | Does |
 |-------|------|
 | `POST /api/v1/import` | adds accounts, balances, statements and transactions |
-| `POST /api/v1/statements` | takes a bank's statement PDF as sent (`application/pdf`), opens it with `FINANCE_PDF_PASSWORD`, and imports it only when its rows add up to its own total |
+| `POST /api/v1/statements?batch=` | takes a bank's statement PDF as sent (`application/pdf`), opens it with `FINANCE_PDF_PASSWORD`, and imports it only when its rows add up to its own total |
+| `GET /api/v1/batches` | the imports, newest first, with how many of their rows remain |
+| `POST /api/v1/batches/<id>/revert` | takes an import back; a value a later import changed again is kept and counted |
 | `GET /api/v1/summary?month=` | net worth, income, spending, savings rate, runway, categories, every month |
 | `GET /api/v1/transactions?month=&account=&category=&q=&inbox=1` | lists transactions, newest first; `inbox=1` keeps the rows with no category |
 | `PATCH /api/v1/transactions/<id>` | sets `category`, or `kind` to `transfer`; a category on a transfer makes it a cost or an income again |

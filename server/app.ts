@@ -65,7 +65,13 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
     return result
   }
 
-  const mcp = createMcp({ ...ledger, importAll })
+  /** A revert puts rows back as they were filed; any left without a category get one. */
+  function revert(batch: string) {
+    const result = ledger.revert(batch)
+    if (result.restored + result.unpaired > 0) sort()
+    return result
+  }
+  const mcp = createMcp({ ...ledger, importAll, revert })
   const host = new URL(config.origin).host
   const wrongToken = createLimiter(20)
 
@@ -108,19 +114,33 @@ export function createApp(config: Config, testGate?: Gate, extract: Extract = pd
       if (path === "/api/v1/accounts") return json(ledger.accounts())
       if (path === "/api/v1/recurring") return json(ledger.recurring())
       if (path === "/api/v1/cards") return json(ledger.cards())
+      if (path === "/api/v1/batches") return json(ledger.batches(q("limit") ? Number(q("limit")) : undefined))
       if (path === "/api/v1/transactions")
         return json(ledger.transactions({ month: q("month"), account: q("account"), category: q("category"), q: q("q"), inbox: q("inbox") === "1", limit: q("limit") ? Number(q("limit")) : undefined }))
     }
     if (path === "/api/v1/import" && req.method === "POST") {
       const result = importAll(await readJson(req))
-      log("import.done", result)
+      // Counts only: the batch is named by the caller.
+      log("import.done", { accounts: result.accounts, balances: result.balances, statements: result.statements, inserted: result.inserted, duplicates: result.duplicates, transfers: result.transfers })
       return json(result)
     }
     if (path === "/api/v1/statements" && req.method === "POST") {
       const parsed = await readStatement(await readBytes(req, MAX_PDF), config.pdfPasswords, extract)
-      const result = importAll(parsed.payload)
+      const result = importAll({ ...parsed.payload, ...(q("batch") ? { batch: q("batch") } : {}) })
       log("statement.imported", { parser: parsed.parser, rows: parsed.payload.transactions.length, inserted: result.inserted, duplicates: result.duplicates })
       return json({ parser: parsed.parser, check: parsed.check!.label, rows: parsed.payload.transactions.length, ...result })
+    }
+    const undo = /^\/api\/v1\/batches\/([^/]+)\/revert$/.exec(path)
+    if (undo && req.method === "POST") {
+      let name: string
+      try {
+        name = decodeURIComponent(undo[1])
+      } catch {
+        throw new HttpError(404)
+      }
+      const result = revert(name)
+      log("batch.reverted", { removed: result.removed, handed: result.handed, restored: result.restored, kept: result.kept, unpaired: result.unpaired })
+      return json(result)
     }
     const row = /^\/api\/v1\/transactions\/(\d+)$/.exec(path)
     if (row && req.method === "PATCH") return json(ledger.setCategory(Number(row[1]), await readJson(req)))

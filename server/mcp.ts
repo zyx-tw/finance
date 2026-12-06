@@ -61,6 +61,7 @@ export function createMcp(ledger: Ledger) {
         type: "object",
         properties: {
           source: { type: "string", description: "Where this came from, for example cathay-card-2026-10." },
+          batch: { type: "string", description: "Names this import so revert_batch can take it back; several calls may share one. Left out, the server names it and returns the name." },
           accounts: { type: "array", items: object({ id: { type: "string" }, name: { type: "string" }, kind: { type: "string", enum: ["deposit", "investment", "card", "loan"] }, institution: { type: "string" } }, ["id", "name", "kind"]) },
           balances: { type: "array", items: object({ account: { type: "string" }, date: { type: "string" }, amount: { type: "number" } }, ["account", "date", "amount"]) },
           statements: { type: "array", items: object({ account: { type: "string" }, period: { type: "string" }, closing_date: { type: "string" }, due_date: { type: "string" }, amount_due: { type: "number" } }, ["account", "period", "closing_date", "amount_due"]) },
@@ -71,6 +72,18 @@ export function createMcp(ledger: Ledger) {
         },
       },
       run: args => ledger.importAll(args),
+    },
+    {
+      name: "list_batches",
+      description: "The imports, newest first: batch name, source, when, whether it was reverted, and how many of its rows remain.",
+      inputSchema: object({ limit: { type: "integer" } }, []),
+      run: args => ledger.batches(args.limit === undefined ? undefined : Number(args.limit)),
+    },
+    {
+      name: "revert_batch",
+      description: "Take a whole import back: its rows are removed, and balances, statements, accounts and paired transfers it changed return to what they were, unless something changed them again later.",
+      inputSchema: object({ batch: { type: "string" } }, ["batch"]),
+      run: args => ledger.revert(String(args.batch)),
     },
   ]
 
