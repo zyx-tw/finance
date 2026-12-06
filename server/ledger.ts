@@ -316,8 +316,9 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       db.query("insert into meta (key, value) values ('tx_high_water', coalesce((select max(id) from transactions), 0)) on conflict(key) do update set value = max(value, excluded.value)").run()
       const live = LIVE
       // A row a batch still in place sent again moves to that batch instead of going.
-      for (const { id } of db.query("select id from transactions where batch = ?").all(batch) as { id: number }[]) {
-        const claim = db.query(`${live} and u.kind = 'claim' and u.key = ? and u.batch != ? order by u.seq desc limit 1`).get(String(id), batch) as { batch: string } | null
+      for (const { id, account_id, external_id } of db.query("select id, account_id, external_id from transactions where batch = ?").all(batch) as { id: number; account_id: string; external_id: string }[]) {
+        // A notice is claimed by its row id, or by its notice key when it was sent again while a statement row stood for it.
+        const claim = db.query(`${live} and u.kind = 'claim' and u.key in (?, ?) and u.batch != ? order by u.seq desc limit 1`).get(String(id), noticeKey(account_id, external_id), batch) as { batch: string } | null
         if (claim) {
           db.query("update transactions set batch = ? where id = ?").run(claim.batch, id)
           result.handed++
