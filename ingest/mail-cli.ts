@@ -187,7 +187,8 @@ for (const m of found) {
       }
       continue
     }
-    mark("failed", kind, `unverified:${reason}`)
+    // Outlook's copy can reach the archive a sync after the copy it forwarded elsewhere: wait for it before giving up.
+    mark(reason === "no-outlook-copy" ? "retry" : "failed", kind, `unverified:${reason}`)
     continue
   }
   const pdfs = await pdfsOf(raw)
