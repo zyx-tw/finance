@@ -86,20 +86,20 @@ const token = () =>
     encoding: "utf8",
   }).trim()
 
-// The last 14 days, and back to the oldest notice still waiting for its account to exist.
-const waiting = Object.values(state.messages)
-  .filter((e) => e.status === "failed" && e.reason?.startsWith("unknown-account:") && e.sent)
-  .map((e) => e.sent!.slice(0, 10))
-const since = [
-  option("--since") ??
-    new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10),
-  ...waiting,
-].sort()[0]
+// The last 14 days, and back to the oldest message still waiting: for its account to exist, or for a retry.
+// Older mail is looked at only for the messages that wait, so the cutoff holds for everything else.
+const waiting = new Map(
+  Object.entries(state.messages)
+    .filter(([, e]) => e.sent && (e.status === "retry" || (e.status === "failed" && e.reason?.startsWith("unknown-account:"))))
+    .map(([id, e]) => [id, new Date(e.sent!).toISOString().slice(0, 10)])
+)
+const cutoff = option("--since") ?? new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)
+const since = [cutoff, ...waiting.values()].sort()[0]
 const found = (
   JSON.parse(
     satchel("find", "--since", since, "-n", "100000", "--json").toString()
   ) as Found[]
-).filter((m) => isBank(fromDomain(m.from_addr) ?? ""))
+).filter((m) => isBank(fromDomain(m.from_addr) ?? "") && (waiting.has(m.id) || new Date(m.date).toISOString().slice(0, 10) >= cutoff))
 
 const now = new Date()
 const batch = `mail-${now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`

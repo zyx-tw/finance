@@ -273,7 +273,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const first = firstClosings.get(account)
         const previous = first ? (db.query("select max(closing_date) as d from statements where account_id = ? and closing_date < ?").get(account, first) as { d: string | null }).d : null
         // With no statement before, the earliest period reaches back a month from its closing date.
-        const start = first ? (db.query("select date(?, '-1 month', '+1 day') as d").get(first) as { d: string }).d : undefined
+        // A month-end date does not overflow: March 31 reaches back to February's last day, then a day on.
+        const start = first ? (db.query("select date(min(date(?1, '-1 month'), date(?1, 'start of month', '-1 day')), '+1 day') as d").get(first) as { d: string }).d : undefined
         const from = previous ? (db.query("select date(?, '-4 days') as d").get(previous) as { d: string }).d : [span?.from, start].filter(Boolean).sort()[0]
         const to = closing ?? span?.to
         if (!from || !to) continue
@@ -395,6 +396,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         }
       }
       // A notice another batch still in place sent too stays with that batch.
+      const freed = new Map<string, { account: string; amount: number }>()
       for (const s of db.query("select account_id, external_id, batch, row from settled where json_extract(row, '$.batch') = ?").all(batch) as { account_id: string; external_id: string; batch: string; row: string }[]) {
         const row = JSON.parse(s.row) as Record<string, unknown>
         const keys = [noticeKey(s.account_id, s.external_id), ...(row.id === undefined ? [] : [String(row.id)])]
@@ -402,6 +404,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (!claim) {
           // Nobody else sent it: the notice goes with this batch, and its statement row is free for another.
           db.query("delete from settled where account_id = ? and external_id = ?").run(s.account_id, s.external_id)
+          freed.set(`${s.account_id}|${row.amount}`, { account: s.account_id, amount: row.amount as number })
           continue
         }
         db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
@@ -472,18 +475,22 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           result.unpaired++
         }
       }
-      // A notice row that came back settles with another statement row in reach that stands for none,
-      // as if it had just arrived; the pair is the statement row's batch's to undo.
-      const groups = new Map<string, { account: string; amount: number }>()
+      // A notice row that came back, or one whose statement row a reverted notice held, settles with a
+      // statement row in reach that stands for none, where an import would have paired them.
+      // A statement row a reverted notice stood on is free again, and an open notice may take it.
+      const groups = new Map(freed)
       for (const r of returned.values()) groups.set(`${r.account_id}|${r.amount}`, { account: r.account_id, amount: r.amount })
       for (const { account, amount } of groups.values()) {
-        const owner = (official: number, notice: NoticeRow) => (db.query("select batch from transactions where id = ?").get(official) as { batch: string | null }).batch ?? notice.batch!
         // Only a pair an import would have made: with a statement row that came before the notice, or with one
         // of a later statement whose rows reach the notice's date. A notice a statement passed over stays open.
         const order = (b: string | null) => (b ? ((db.query("select rowid as r from batches where id = ?").get(b) as { r: number } | null)?.r ?? 0) : 0)
         const reach = (b: string) => (db.query("select max(date) as d from transactions where batch = ? and account_id = ? and provisional = 0").get(b, account) as { d: string | null }).d
+        // The pair is the batch's that would have made it: whichever of the two came later.
+        const owner = (official: number, notice: NoticeRow) => {
+          const b = (db.query("select batch from transactions where id = ?").get(official) as { batch: string | null }).batch
+          return b && order(b) > order(notice.batch) ? b : notice.batch ?? b!
+        }
         const allowed = (o: { id: number }, n: NoticeRow) => {
-          if (!returned.has(n.id)) return false
           const b = (db.query("select batch from transactions where id = ?").get(o.id) as { batch: string | null }).batch
           if (order(b) < order(n.batch)) return true
           const to = b ? reach(b) : null
@@ -567,8 +574,9 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     for (const [o, p] of pairs) {
       // A choice made by hand on the notice row holds for the statement row.
       // The step goes with the notice's batch: taking the notice back takes its choice back too.
-      if (p.category_source === "user") {
-        const was = filed(db.query("select kind, category, category_source from transactions where id = ?").get(o.id) as Filed)
+      // A choice made by hand on the statement row itself wins.
+      const was = filed(db.query("select kind, category, category_source from transactions where id = ?").get(o.id) as Filed)
+      if (p.category_source === "user" && was.category_source !== "user") {
         const now: Filed = { kind: p.kind, category: p.category, category_source: "user" }
         db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
         if (JSON.stringify(was) !== JSON.stringify(now)) journal(p.batch ?? owner(o.id, p), String(o.id), was, now)
