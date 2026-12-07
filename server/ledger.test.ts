@@ -851,6 +851,14 @@ describe("provisional rows from bank notices", () => {
     expect((await rows("之後的列")).length).toBe(1)
   })
 
+  test("a notice after its statement settles, and the statement batch still reverts after a later row", async () => {
+    await statement("hw-s", [{ date: "2025-06-10", amount: -1326, description: "先到的對帳" }])
+    expect(await notice("hw-n", "2025-06-10", -1326, "後到的通知")).toMatchObject({ inserted: 0, settled: 1 })
+    await statement("hw-x", [{ date: "2025-06-11", amount: -11, description: "再之後的列" }])
+    expect((await req("/api/v1/batches/hw-s/revert", { method: "POST" })).status).toBe(200)
+    expect((await rows("後到的通知")).map(r => r.provisional)).toEqual([true])
+  })
+
   test("a notice a statement passed over stays open through other imports", async () => {
     await notice("po-n", "2026-04-22", -1322, "跳過的通知")
     expect(await statement("po-s", [{ date: "2026-04-20", amount: -1322, description: "跳過的通知" }])).toMatchObject({ replaced: 0 })

@@ -276,6 +276,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))
             undo("row", step.key, now, back)
           }
+          // Its id stays used, so no later row is given it.
+          db.query("insert into meta (key, value) values ('tx_high_water', ?) on conflict(key) do update set value = max(value, excluded.value)").run(p.id)
           db.query("delete from transactions where id = ?").run(p.id)
           // A notice that just arrived never stood as a row anyone saw: it keeps no id, and gets a new one if it comes back.
           const kept: Partial<typeof p> = { ...p }
