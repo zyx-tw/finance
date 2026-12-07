@@ -875,6 +875,47 @@ describe("provisional rows from bank notices", () => {
     expect(await period("uw-2", "2026-03", "2026-03-20", { date: "2026-03-15", amount: -8, description: "結帳期二" })).toMatchObject({ unmatched: 1 })
   })
 
+  test("a notice that comes back settles with another statement row in reach (#46)", async () => {
+    await statement("rb-a", [{ date: "2025-06-02", amount: -1330, description: "回來配對 甲" }])
+    await statement("rb-b", [{ date: "2025-06-03", amount: -1330, description: "回來配對 乙" }])
+    await notice("rb-n", "2025-06-03", -1330, "回來的通知")
+    // The notice settled with the same-day row; that statement goes, and the other row in reach takes the notice.
+    expect(await revert("rb-b")).toMatchObject({ restored: 1, settled: 1 })
+    expect(await rows("回來的通知")).toEqual([])
+    expect((await body(req("/api/v1/transactions?month=2025-06")) as { amount: number }[]).filter(t => t.amount === -1330).length).toBe(1)
+    // And when that one goes too, the notice is back for good.
+    expect(await revert("rb-a")).toMatchObject({ restored: 1 })
+    expect((await rows("回來的通知")).map(r => r.provisional)).toEqual([true])
+  })
+
+  test("a reverted notice frees its statement row for the next notice (#47)", async () => {
+    await notice("fr-n", "2025-07-10", -1331, "撤回的通知")
+    await statement("fr-s", [{ date: "2025-07-10", amount: -1331, description: "釋出的對帳列" }])
+    await revert("fr-n")
+    // The same notice sent again, now by another batch: it settles, it is no duplicate of a dead record.
+    expect(await notice("fr-m", "2025-07-10", -1331, "撤回的通知")).toMatchObject({ settled: 1, duplicates: 0 })
+    expect(await revert("fr-s")).toMatchObject({ restored: 1 })
+    expect((await rows("撤回的通知")).map(r => r.provisional)).toEqual([true])
+  })
+
+  test("unmatched counts the previous statement's tail, and a statement with no rows counts too (#47)", async () => {
+    const period = (batch: string, p: string, closing: string, rows: { date: string; amount: number; description: string }[]) =>
+      body(send({ batch, statements: [{ account: "card", period: p, closing_date: closing, amount_due: 0 }], transactions: rows.map(r => ({ account: "card", ...r })) }))
+    await period("tl-1", "2025-01", "2025-01-20", [{ date: "2025-01-10", amount: -12, description: "尾段一" }])
+    // Dated in the first statement's last 5 days: not counted then.
+    expect(await notice("tl-n", "2025-01-18", -1332, "尾段通知")).toMatchObject({ inserted: 1 })
+    expect(await period("tl-2", "2025-02", "2025-02-20", [])).toMatchObject({ unmatched: 1 })
+  })
+
+  test("a payload with two periods of one account counts both (#47)", async () => {
+    await notice("mp-n", "2024-11-05", -1333, "兩期通知")
+    const r = await body(send({ batch: "mp-s", statements: [
+      { account: "card", period: "2024-11", closing_date: "2024-11-20", amount_due: 0 },
+      { account: "card", period: "2024-12", closing_date: "2024-12-20", amount_due: 0 },
+    ], transactions: [{ account: "card", date: "2024-12-10", amount: -13, description: "第二期的列" }] }))
+    expect(r.unmatched).toBe(1)
+  })
+
   test("provisional must be a boolean", async () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
   })

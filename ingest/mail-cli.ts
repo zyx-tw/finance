@@ -35,6 +35,8 @@ type Entry = {
   told?: boolean
   /** The archived copies when it was last read. */
   copies?: string
+  /** When the mail was sent, so mail waiting for its account is read again however old it is. */
+  sent?: string
 }
 type State = { messages: Record<string, Entry> }
 
@@ -84,9 +86,15 @@ const token = () =>
     encoding: "utf8",
   }).trim()
 
-const since =
+// The last 14 days, and back to the oldest notice still waiting for its account to exist.
+const waiting = Object.values(state.messages)
+  .filter((e) => e.status === "failed" && e.reason?.startsWith("unknown-account:") && e.sent)
+  .map((e) => e.sent!.slice(0, 10))
+const since = [
   option("--since") ??
-  new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)
+    new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10),
+  ...waiting,
+].sort()[0]
 const found = (
   JSON.parse(
     satchel("find", "--since", since, "-n", "100000", "--json").toString()
@@ -227,6 +235,7 @@ async function handle(m: Found) {
       attempts,
       at: now.toISOString(),
       copies: held,
+      sent: m.date,
     }
     if (final === "failed") {
       count.failed++
@@ -339,6 +348,8 @@ async function handle(m: Found) {
     const end = outcome(
       await post({ pdf: new Uint8Array(pdf.content as ArrayBuffer) })
     )
+    // A statement can bring a new account: the next notice reads the list again.
+    if (end.status === "done") accounts = undefined
     // A retry wins over a failure: the next run sends every PDF of the mail again, and repeats are skipped.
     if (
       end.status === "retry" ||
