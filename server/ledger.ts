@@ -3,6 +3,7 @@ import { CATEGORIES, categorize, merchantOf, normalize } from "./categories"
 import type { Placed, Unsorted } from "./ai"
 import type { Db } from "./db"
 import { HttpError } from "./http"
+import { maxMatching } from "./match"
 
 /** Words a bank or card prints on a row that moves money between accounts. */
 const TRANSFER_WORDS = /轉帳|轉入|轉出|跨行|匯款|繳款|扣繳|卡費|信用卡|提款|存入|儲值|加值|交割|證券|自動扣款|自扣|TRANSFER|PAYMENT/i
@@ -141,6 +142,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         undo("balance", JSON.stringify([account, on]), before, { amount })
         result.balances++
       }
+      // The latest closing date of each account's statement in this payload.
+      const closings = new Map<string, string>()
       for (const [i, s] of list(body.statements, "statements").entries()) {
         const account = text(s.account, `statements[${i}].account`, 64)
         accountKind(account)
@@ -152,6 +155,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           "insert into statements (account_id, period, closing_date, due_date, amount_due) values (?, ?, ?, ?, ?) on conflict(account_id, period) do update set closing_date = excluded.closing_date, due_date = excluded.due_date, amount_due = excluded.amount_due",
         ).run(account, period, date(s.closing_date, `statements[${i}].closing_date`), s.due_date == null ? null : date(s.due_date, `statements[${i}].due_date`), cents(s.amount_due, `statements[${i}].amount_due`))
         undo("statement", JSON.stringify([account, period]), before, db.query(STATEMENT).get(account, period))
+        const closing = (db.query(STATEMENT).get(account, period) as { closing_date: string }).closing_date
+        if (!(closings.get(account)! >= closing)) closings.set(account, closing)
         result.statements++
       }
       // Two equal purchases on one day are two rows: the nth equal row in a payload gets n in its id.
@@ -161,13 +166,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         `insert or ignore into transactions (id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, external_id, source, batch, created_at, provisional)
          values (max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      // The statement row nearest in time that stands for no notice yet.
-      const near = `abs(julianday(date) - julianday(?1)) <= ${SETTLE_DAYS} order by abs(julianday(date) - julianday(?1)), id limit 1`
-      const freeOfficial = db.query(`select id from transactions where account_id = ?2 and amount = ?3 and provisional = 0 and id not in (select official from settled) and ${near}`)
-      // Only a notice dated within the statement's own rows: a later purchase waits for the next statement.
-      const openNotice = db.query(`select * from transactions where account_id = ?2 and amount = ?3 and provisional = 1 and date <= ?4 and ${near}`)
       const settle = db.query("insert into settled (account_id, external_id, official, batch, row) values (?, ?, ?, ?, ?)")
       const officials: { id: number; account: string; date: string; amount: number }[] = []
+      // Notice rows this payload added, by id.
+      const fresh = new Set<number>()
       const spans = new Map<string, { from: string; to: string }>()
       for (const [i, t] of list(body.transactions, "transactions").entries()) {
         const account = text(t.account, `transactions[${i}].account`, 64)
@@ -201,14 +203,6 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             if (known.batch !== batch) undo("claim", noticeKey(account, externalId), null, { batch })
             continue
           }
-          const found = db.query("select 1 from transactions where account_id = ? and external_id = ?").get(account, externalId)
-          const official = found ? null : (freeOfficial.get(on, account, amount) as { id: number } | null)
-          if (official) {
-            const row = { account_id: account, date: on, posted_date: posted, amount, description, merchant: merchantOf(description), kind, category, category_source: category ? "rule" : null, external_id: externalId, source, batch, created_at: now, provisional: 1 }
-            settle.run(account, externalId, official.id, batch, JSON.stringify(row))
-            result.settled++
-            continue
-          }
         }
         // The statement covers the days of the rows it really carries: a conflict widens nothing.
         const widen = () => {
@@ -217,9 +211,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           spans.set(account, { from: span && span.from < on ? span.from : on, to: span && span.to > on ? span.to : on })
         }
         const changes = insert.run(account, on, posted, amount, description, merchantOf(description), kind, category, category ? "rule" : null, externalId, source, batch, now, provisional ? 1 : 0).changes
-        if (changes && !provisional) {
+        if (changes) {
           const { id } = db.query("select id from transactions where account_id = ? and external_id = ?").get(account, externalId) as { id: number }
-          officials.push({ id, account, date: on, amount })
+          if (provisional) fresh.add(id)
+          else officials.push({ id, account, date: on, amount })
         }
         if (changes) {
           result.inserted++
@@ -237,34 +232,63 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           if (row && row.batch !== batch) undo("claim", String(row.id), null, { batch })
         }
       }
-      // A statement row stands for the nearest notice row of its account and amount: the notice row goes.
-      for (const o of officials) {
-        // A notice later in the same payload may have settled with this row already: one notice each.
-        if (db.query("select 1 from settled where official = ?").get(o.id)) continue
-        const p = openNotice.get(o.date, o.account, o.amount, spans.get(o.account)!.to) as (Tx & { external_id: string; batch: string | null }) | null
-        if (!p) continue
-        // A choice made by hand on the notice row holds for the statement row.
-        if (p.category_source === "user") db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
-        // A row paired with the notice row stands alone again, so it can pair with the statement row.
-        for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
-          if (Number(step.key) === p.id || !step.before) continue
-          // The partner may be a notice row a statement took the place of already.
-          const current = db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)) as Filed | null
-          if (!current) continue
-          const now = filed(current)
-          if (JSON.stringify(now) !== step.after) continue
-          const back = JSON.parse(step.before) as Filed
-          db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))
-          undo("row", step.key, now, back)
+      // Statement rows stand for notice rows of their account and amount, as many pairs as can be made:
+      // the notice row goes, and settled keeps it for a revert. Only the accounts and amounts this payload
+      // brought in are looked at, so an import of something else changes nothing here.
+      type Row = Tx & { external_id: string; batch: string | null; date: string }
+      const touched = new Map<string, { account: string; amount: number }>()
+      for (const o of officials) touched.set(`${o.account}|${o.amount}`, o)
+      for (const id of fresh) {
+        const n = db.query("select account_id, amount from transactions where id = ?").get(id) as { account_id: string; amount: number }
+        touched.set(`${n.account_id}|${n.amount}`, { account: n.account_id, amount: n.amount })
+      }
+      const ours = new Set(officials.map(o => o.id))
+      for (const { account, amount } of touched.values()) {
+        const notices = db.query("select * from transactions where account_id = ? and amount = ? and provisional = 1").all(account, amount) as Row[]
+        if (!notices.length) continue
+        const free = db.query("select id, date from transactions where account_id = ? and amount = ? and provisional = 0 and id not in (select official from settled)").all(account, amount) as { id: number; date: string }[]
+        const to = spans.get(account)?.to
+        const pairs = maxMatching(free, notices, (o, n) => {
+          if (Math.abs(Date.parse(o.date) - Date.parse(n.date)) > SETTLE_DAYS * 86_400_000) return false
+          // A statement row of this payload: only a notice dated within the statement's own rows,
+          // since a later purchase waits for the next statement.
+          if (ours.has(o.id)) return to !== undefined && n.date <= to
+          // A statement row already in the ledger: only a notice that just arrived. One it passed over before stays so.
+          return fresh.has(n.id)
+        })
+        for (const [o, p] of pairs) {
+          // A choice made by hand on the notice row holds for the statement row.
+          if (p.category_source === "user") db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
+          // A row paired with the notice row stands alone again, so it can pair with the statement row.
+          for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
+            if (Number(step.key) === p.id || !step.before) continue
+            // The partner may be a notice row a statement took the place of already.
+            const current = db.query("select kind, category, category_source from transactions where id = ?").get(Number(step.key)) as Filed | null
+            if (!current) continue
+            const now = filed(current)
+            if (JSON.stringify(now) !== step.after) continue
+            const back = JSON.parse(step.before) as Filed
+            db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))
+            undo("row", step.key, now, back)
+          }
+          db.query("delete from transactions where id = ?").run(p.id)
+          settle.run(account, p.external_id, o.id, batch, JSON.stringify(p))
+          // A notice that just arrived was settled, not added; one already in the ledger was replaced.
+          if (fresh.has(p.id)) {
+            result.inserted--
+            result.settled++
+          } else result.replaced++
         }
-        db.query("delete from transactions where id = ?").run(p.id)
-        settle.run(o.account, p.external_id, o.id, batch, JSON.stringify(p))
-        result.replaced++
       }
       // Notice rows a statement covers but has no row for: they stay, and are counted for a person to look at.
       // The last days of a statement are left out: a charge then may be on the next one.
-      for (const [account, span] of spans)
-        result.unmatched += (db.query("select count(*) as n from transactions where account_id = ? and provisional = 1 and date >= ? and date <= date(?, '-5 days')").get(account, span.from, span.to) as { n: number }).n
+      // With a statement, its own days count: from the day after the account's previous closing to its closing.
+      for (const [account, span] of spans) {
+        const closing = closings.get(account)
+        const previous = closing ? (db.query("select date(max(closing_date), '+1 day') as d from statements where account_id = ? and closing_date < ?").get(account, closing) as { d: string | null }).d : null
+        const from = previous ?? span.from
+        result.unmatched += (db.query("select count(*) as n from transactions where account_id = ? and provisional = 1 and date >= ? and date <= date(?, '-5 days')").get(account, from, closing ?? span.to) as { n: number }).n
+      }
       const own = (row: { batch: string | null }) => row.batch === batch
       follow((row, after) => {
         if (!own(row)) undo("row", String(row.id), filed(row), after)
@@ -389,7 +413,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (row.id !== undefined) db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(row.id), row.id as number)
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
-      db.query("update settled set batch = (select t.batch from transactions t where t.id = settled.official) where batch = ? and json_extract(row, '$.id') is not null and official in (select id from transactions)").run(batch)
+      // A notice this batch sent itself goes with it, whoever keeps the statement row.
+      db.query("update settled set batch = (select t.batch from transactions t where t.id = settled.official) where batch = ?1 and json_extract(row, '$.batch') != ?1 and official in (select id from transactions)").run(batch)
       const placeholders = [...gone].map(() => "?").join(", ")
       const settledHere = db.query(`select row from settled where batch = ?${gone.size ? ` or official in (${placeholders})` : ""}`).all(batch, ...gone) as { row: string }[]
       db.query(`delete from settled where batch = ?${gone.size ? ` or official in (${placeholders})` : ""}`).run(batch, ...gone)
