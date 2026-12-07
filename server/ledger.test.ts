@@ -549,6 +549,79 @@ describe("revert keeps pairs and claims straight", () => {
     expect(kinds).toContain(alone!)
   })
 
+  /** Every transfer left has another side: as many transfers in as out, for this amount in this month. */
+  const balanced = async (m: string, amount: number) => {
+    const t = (await month(m)).filter(r => Math.abs(r.amount) === amount && r.kind === "transfer")
+    expect(t.filter(r => r.amount > 0).length).toBe(t.filter(r => r.amount < 0).length)
+  }
+  const tx = (batch: string, rows: { account: string; date: string; amount: number; description: string; external_id?: string; provisional?: boolean }[]) => send({ batch, transactions: rows })
+
+  test("after both a pair and its re-pairing batch go, no transfer is left alone", async () => {
+    await tx("o-0", [{ account: "card", date: "2024-07-11", amount: 1000, description: "跨行轉入" }])
+    await tx("o-1", [{ account: "card", date: "2024-07-11", amount: 1000, description: "跨行轉入 2" }])
+    await tx("o-2", [{ account: "bank", date: "2024-07-12", amount: -1000, description: "行銀跨轉" }])
+    await tx("o-3", [{ account: "bank", date: "2024-07-11", amount: -1000, description: "行銀跨轉 2" }])
+    await tx("o-4", [{ account: "bank", date: "2024-07-11", amount: -1000, description: "行銀跨轉 3" }])
+    await revert("o-0")
+    await balanced("2024-07", 1000)
+    await revert("o-4")
+    await balanced("2024-07", 1000)
+  })
+
+  test("a card payment that took over a pair leaves the old deposit standing alone", async () => {
+    await tx("cp-1", [{ account: "card", date: "2024-05-22", amount: 1408, description: "跨行轉入 1" }])
+    await tx("cp-2", [{ account: "bank", date: "2024-05-22", amount: -1408, description: "行銀跨轉 1" }])
+    await tx("cp-3", [{ account: "bank", date: "2024-05-21", amount: -1408, description: "行銀跨轉 2" }])
+    await tx("cp-4", [{ account: "card", date: "2024-05-21", amount: 1408, description: "信用卡繳款" }])
+    await revert("cp-2")
+    await balanced("2024-05", 1408)
+  })
+
+  test("re-pairs between rows already transfers are undone too", async () => {
+    await tx("rp-1", [{ account: "bank", date: "2024-01-13", amount: -1409, description: "行銀跨轉" }, { account: "card", date: "2024-01-13", amount: 1409, description: "跨行轉入" }])
+    await tx("rp-2", [{ account: "bank", date: "2024-01-12", amount: -1409, description: "行銀跨轉 2" }])
+    await tx("rp-3", [{ account: "card", date: "2024-01-10", amount: 1409, description: "跨行轉入 2" }])
+    await tx("rp-4", [{ account: "bank", date: "2024-01-11", amount: -1409, description: "行銀跨轉 3" }, { account: "card", date: "2024-01-14", amount: 1409, description: "跨行轉入 3" }])
+    await revert("rp-2")
+    await balanced("2024-01", 1409)
+  })
+
+  test("a handed deposit stands alone once its settled notice and statement both go", async () => {
+    await tx("hn-n", [{ account: "bank", date: "2024-02-11", amount: -1410, description: "行銀跨轉", external_id: "notice:hn:0", provisional: true }])
+    const deposit = { account: "card", date: "2024-02-14", amount: 1410, description: "跨行轉入" }
+    await tx("hn-d", [deposit])
+    await tx("hn-s", [{ account: "bank", date: "2024-02-14", amount: -1410, description: "行銀跨轉" }])
+    await tx("hn-r", [deposit])
+    await revert("hn-d")
+    await revert("hn-n")
+    await revert("hn-s")
+    expect(await kindOf("2024-02", "card", 1410)).not.toBe("transfer")
+    await balanced("2024-02", 1410)
+  })
+
+  test("a category set by hand survives the reverts of the pairing batches", async () => {
+    await tx("hc-w", [{ account: "bank", date: "2024-03-12", amount: -1411, description: "行銀跨轉" }])
+    await tx("hc-1", [{ account: "card", date: "2024-03-12", amount: 1411, description: "跨行轉入" }])
+    await tx("hc-2", [{ account: "card", date: "2024-03-11", amount: 1411, description: "跨行轉入 2" }])
+    const w = (await month("2024-03")).find(t => t.amount === -1411) as unknown as { id: number }
+    expect((await req(`/api/v1/transactions/${w.id}`, { method: "PATCH", body: JSON.stringify({ category: "Food" }) })).status).toBe(200)
+    await revert("hc-1")
+    await revert("hc-2")
+    const after = (await body(req("/api/v1/transactions?month=2024-03"))) as { amount: number; category: string | null }[]
+    expect(after.find(t => t.amount === -1411)?.category).toBe("Food")
+  })
+
+  test("a conflicting row with its own id does not shift the id of a row sent again", async () => {
+    await tx("sh-a", [
+      { account: "bank", date: "2024-04-01", amount: -100, description: "位移測試大額", external_id: "sh-1" },
+      { account: "bank", date: "2024-04-02", amount: -5, description: "位移測試咖啡" },
+    ])
+    expect(await body(tx("sh-b", [
+      { account: "bank", date: "2024-04-02", amount: -5, description: "位移測試咖啡", external_id: "sh-1" },
+      { account: "bank", date: "2024-04-02", amount: -5, description: "位移測試咖啡" },
+    ]))).toMatchObject({ conflicts: 1, duplicates: 1, inserted: 0 })
+  })
+
   test("the same id with other values is a conflict, not a claim (#38)", async () => {
     await send({ batch: "k-a", transactions: [{ account: "bank", date: "2026-09-20", amount: -100, description: "衝突測試", external_id: "k-1" }] })
     expect(await body(send({ batch: "k-b", transactions: [{ account: "bank", date: "2026-09-20", amount: -20, description: "衝突測試", external_id: "k-1" }] }))).toMatchObject({ conflicts: 1, duplicates: 0 })

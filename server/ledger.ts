@@ -176,8 +176,9 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (amount === 0) continue
         const description = text(t.description, `transactions[${i}].description`)
         const key = `${account}|${on}|${amount}|${description}`
+        // Only rows without an id of their own count: a row with its own id never shifts another row's.
         const nth = seen.get(key) ?? 0
-        seen.set(key, nth + 1)
+        if (t.external_id === undefined) seen.set(key, nth + 1)
         const externalId = t.external_id === undefined ? createHash("sha256").update(`${key}|${nth}`).digest("hex").slice(0, 32) : text(t.external_id, `transactions[${i}].external_id`, 128)
         if (t.kind !== undefined && !TX_KINDS.includes(t.kind as TxKind)) throw new HttpError(422, `transactions[${i}].kind must be one of ${TX_KINDS.join(", ")}`)
         const kind = (t.kind as TxKind | undefined) ?? kindOf(accountKind(account), amount, description)
@@ -356,7 +357,6 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       db.query("update batches set reverted_at = ? where id = ?").run(Date.now(), batch)
       // Notice rows come back when what settled them goes: this batch's statement rows took their place,
       // or a statement row of this batch stood for a notice another batch sent.
-      let back = 0
       const reinsert = (row: Record<string, unknown>) => {
         if (!db.query("select 1 from batches where id = ? and reverted_at is null").get(row.batch as string)) return
         if (db.query("select 1 from transactions where account_id = ? and external_id = ?").get(row.account_id as string, row.external_id as string)) return
@@ -366,7 +366,6 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         const id = row.id === undefined ? ["(select max(coalesce((select max(id) from transactions), 0), coalesce((select value from meta where key = 'tx_high_water'), 0)) + 1)"] : []
         db.query(`insert into transactions (${[...(id.length ? ["id"] : []), ...columns].join(", ")}) values (${[...id, ...columns.map(() => "?")].join(", ")})`).run(...values)
         result.restored++
-        back++
         // A transfer whose other side went while the row was away stands alone again.
         if (row.id !== undefined && row.kind === "transfer") {
           const pair = db.query("select before, after, partner from batch_undo where kind = 'row' and key = ? and partner is not null order by seq desc limit 1").get(String(row.id)) as { before: string | null; after: string; partner: number } | null
@@ -399,20 +398,21 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       for (const { kind, key, seq } of mine) {
         if (kind === "row" && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step
-        // A row this batch paired that a later import paired with another row stays a transfer.
-        const other = kind === "row" && last.partner !== null ? pairedElsewhere(Number(key)) : undefined
-        if (other) {
-          // The batch that paired the other row owns this side now: taking it back unpairs this row too.
-          db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(other.batch, key, last.before, JSON.stringify(READ.row(key)), Number(other.key))
-          result.kept++
-          continue
-        }
         // A batch still in place wrote this value later: the value is its, not ours.
         if (db.query(`${live} and u.kind = ? and u.key = ? and u.seq > ?`).get(kind, key, seq)) {
           result.kept++
           continue
         }
+        // Changed since, by hand or by the model: the change stays.
         if (!same(READ[kind](key), last.after)) {
+          result.kept++
+          continue
+        }
+        // A row this batch paired that a later import paired with another row stays a transfer.
+        const other = kind === "row" && last.partner !== null ? pairedElsewhere(Number(key)) : undefined
+        if (other) {
+          // The batch that paired the other row owns this side now: taking it back unpairs this row too.
+          db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(other.batch, key, last.before, last.after, Number(other.key))
           result.kept++
           continue
         }
@@ -450,13 +450,28 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           result.unpaired++
         }
       }
-      // A notice row that came back pairs as a transfer as if the reverted batch had never been: each side
-      // is written down under its own batch, so taking back either side undoes the pair.
-      if (back)
+      // The journal records a pair only when a row first turns into a transfer; later imports re-pair rows
+      // that are transfers already without a trace. So the pairs are worked out again from the rows that are
+      // left: a row filed as a transfer by pairing that has no other side now goes back to its filing before
+      // it was first paired.
+      const standing = new Set(transferPairs().flat())
+      for (const { id } of db.query("select id from transactions where kind = 'transfer' and category is null and category_source is null").all() as { id: number }[]) {
+        if (standing.has(id)) continue
+        const first = db.query("select before from batch_undo where kind = 'row' and key = ? and partner is not null and before is not null order by seq limit 1").get(String(id)) as { before: string } | null
+        if (!first) continue
+        const was = JSON.parse(first.before) as Filed
+        if (was.kind === "transfer") continue
+        db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(was.kind, was.category, was.category_source, id)
+        result.unpaired++
+      }
+      // Rows that can pair now, a notice row that came back too, pair as if the reverted batch had never been:
+      // each side is written down under its own batch, so taking back either side undoes the pair.
+      {
         pairTransfers((row, partner) => {
           const owner = row.batch ?? (db.query("select batch from transactions where id = ?").get(partner) as { batch: string | null } | null)?.batch
           if (owner) db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(owner, String(row.id), JSON.stringify(filed(row)), JSON.stringify({ kind: "transfer", category: null, category_source: null }), partner)
         })
+      }
     })()
     return result
   }
@@ -483,18 +498,28 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
    * purchase and a 1,000 refund or bonus must stay what they are. Each row pairs once.
    */
   type Paired = Pick<Tx, "id" | "account_id" | "date" | "amount" | "kind" | "description" | "category" | "category_source"> & { batch: string | null }
-  function pairTransfers(changed?: (row: Paired, partner: number) => void) {
+  /** The pairs of the ledger's own accounts as the rows stand: money out matched with money in. */
+  function matchTransfers() {
     const rows = db
       .query("select id, account_id, date, amount, kind, description, category, category_source, batch from transactions where category_source is not 'user' and kind in ('expense', 'income', 'transfer') order by date, id")
       .all() as Paired[]
     const ins = rows.filter(r => r.amount > 0)
     const used = new Set<number>()
-    let paired = 0
+    const pairs: [Paired, Paired][] = []
     for (const out of rows) {
       if (out.amount >= 0) continue
       const match = ins.find(r => !used.has(r.id) && r.account_id !== out.account_id && r.amount === -out.amount && Math.abs(day(r.date) - day(out.date)) <= 3 && (TRANSFER_WORDS.test(normalize(out.description)) || TRANSFER_WORDS.test(normalize(r.description))))
       if (!match) continue
       used.add(match.id)
+      pairs.push([out, match])
+    }
+    return pairs
+  }
+  const transferPairs = () => matchTransfers().map(([a, b]) => [a.id, b.id])
+
+  function pairTransfers(changed?: (row: Paired, partner: number) => void) {
+    let paired = 0
+    for (const [out, match] of matchTransfers()) {
       for (const [row, partner] of [
         [out, match],
         [match, out],
