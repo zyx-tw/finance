@@ -54,7 +54,7 @@ Any other source posts JSON to `/api/v1/import`:
 
 A negative amount left the account. A card's debt is a negative balance. Dates are `YYYY-MM-DD`. Add `"batch": "<name>"` to name the import; without it the server names it, and every answer returns the name.
 
-A transaction with `"provisional": true` comes from a bank's notice and needs an `external_id`. A statement row of the same account and amount within 3 days replaces it (`replaced`); a notice whose statement row is already in is not added (`settled`). `unmatched` counts the notice rows left in the dates a statement covers, except its last 5 days. Reverting either side brings the other back as it was.
+A transaction with `"provisional": true` comes from a bank's notice and needs an `external_id`. A statement row of the same account and amount within 3 days replaces it (`replaced`); a notice whose statement row is already in is not added (`settled`). Each import pairs as many rows as it can for the accounts and amounts it brought, one notice per row, so the order rows arrive in does not change the result. A statement row takes no notice dated after the statement's last row, and a row already in the ledger takes only a notice that just arrived. Any row that is not provisional can stand for a notice, a row typed in by hand too, so nothing is counted twice. `unmatched` counts the notice rows left in the days a statement covers (from the day after the account's previous closing date to this closing date, or the statement's first row to its last when there is no closing date), except its last 5 days. Reverting either side brings the other back as it was.
 
 ### Bank mail
 
@@ -65,7 +65,7 @@ deploy/kilo/install.sh                                   # checkout, unit, drop-
 bun ingest/mail-cli.ts --since 2026-09-01 --dry-run      # counts only, posts nothing
 ```
 
-It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. One exception: a bank on the list that publishes no DMARC record (Taishin) gets `dmarc=bestguesspass` from Microsoft, and its mail counts only when the same result has `dkim=pass` for the From domain or a listed bank domain it sits under. Statement PDFs go to `/api/v1/statements`; notices (Cathay card charges and payments, Taishin Account Link, E.SUN daily, SinoPac DAWHO) become provisional rows through `/api/v1/import`. Each run posts under one batch named `mail-<time>`. Mail it cannot import, and notice rows a statement left unmatched, go to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
+It trusts an Outlook copy only when Microsoft's own result at the top passes DMARC for a bank's From domain. One exception: a bank on the list that publishes no DMARC record (Taishin) gets `dmarc=bestguesspass` from Microsoft, and its mail counts only when the same result has `dkim=pass` for the From domain or a listed bank domain it sits under. Statement PDFs go to `/api/v1/statements`; notices (Cathay card charges and payments, Taishin Account Link, E.SUN daily, SinoPac DAWHO) become provisional rows through `/api/v1/import`. Each run posts under one batch named `mail-<time>`. A notice for an account the ledger does not have yet is reported, and read again once the account exists. Mail it cannot import, and notice rows a statement left unmatched, go to the home conversation as counts, with the details in `~/.local/state/finance-mail/failures.log`.
 
 ## API
 
