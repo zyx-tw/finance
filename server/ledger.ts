@@ -397,7 +397,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       }
       // A notice another batch still in place sent too stays with that batch.
       const freed = new Map<string, { account: string; amount: number }>()
-      for (const s of db.query("select account_id, external_id, batch, row from settled where json_extract(row, '$.batch') = ?").all(batch) as { account_id: string; external_id: string; batch: string; row: string }[]) {
+      for (const s of db.query("select account_id, external_id, official, batch, row from settled where json_extract(row, '$.batch') = ?").all(batch) as { account_id: string; external_id: string; official: number; batch: string; row: string }[]) {
         const row = JSON.parse(s.row) as Record<string, unknown>
         const keys = [noticeKey(s.account_id, s.external_id), ...(row.id === undefined ? [] : [String(row.id)])]
         const claim = db.query(`${live} and u.kind = 'claim' and u.batch != ? and u.key in (${keys.map(() => "?").join(", ")}) order by u.seq desc limit 1`).get(batch, ...keys) as { batch: string } | null
@@ -410,6 +410,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
         // Its pair goes with it, as for a row handed over above.
         if (row.id !== undefined) db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(row.id), row.id as number)
+        // So does the category it set on its statement row.
+        db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is null and key = ?").run(claim.batch, batch, String(s.official))
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
       // A notice this batch sent itself goes with it, whoever keeps the statement row.

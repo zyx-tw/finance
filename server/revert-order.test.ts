@@ -123,3 +123,16 @@ test("the first statement closing at a month's end reaches back to the 1st", asy
   expect(r.unmatched).toBe(1)
   l.done()
 })
+
+test("a notice another batch sent too keeps its category on the statement row when the first batch goes", async () => {
+  const l = ledger()
+  await l.send(acct)
+  const n = (b: string) => ({ batch: b, transactions: [{ account: "card", date: "2025-09-03", amount: -300, description: "店 通知", external_id: "notice:x:0", provisional: true }] })
+  await l.send(n("n1"))
+  await l.patch(l.idOf("notice:x:0"), { category: "Groceries" })
+  await l.send({ batch: "s1", transactions: [{ account: "card", date: "2025-09-03", amount: -300, description: "店 本筆", external_id: "s:0" }] })
+  await l.send(n("n2"))
+  await l.revert("n1")
+  expect(l.snap().tx.find(t => (t as { batch: string }).batch === "s1")).toMatchObject({ category: "Groceries", category_source: "user" })
+  l.done()
+})
