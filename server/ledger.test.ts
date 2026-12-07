@@ -495,6 +495,20 @@ describe("revert keeps pairs and claims straight", () => {
     expect(await kindOf("2026-09", "bank", -1403)).toBe("expense")
   })
 
+  test("a handed row whose partner went and that a later import re-paired stands alone once that import goes", async () => {
+    await send({ batch: "g-r", transactions: [{ account: "bank", date: "2026-06-12", amount: -1407, description: "行銀跨轉" }] })
+    const x = { account: "card", date: "2026-06-12", amount: 1407, description: "跨行轉入" }
+    await send({ batch: "g-a", transactions: [x] })
+    const alone = await body(req("/api/v1/transactions?month=2026-06")) as { amount: number; kind: string }[]
+    expect(alone.find(t => t.amount === 1407)?.kind).toBe("transfer")
+    await send({ batch: "g-b", transactions: [x] })
+    await send({ batch: "g-c", transactions: [{ account: "bank", date: "2026-06-11", amount: -1407, description: "行銀跨轉 2" }] })
+    await revert("g-r")
+    expect(await kindOf("2026-06", "card", 1407)).toBe("transfer")
+    await revert("g-c")
+    expect(await kindOf("2026-06", "card", 1407)).not.toBe("transfer")
+  })
+
   test("a settled notice handed to the batch that sent it again takes its pair along", async () => {
     await send({ batch: "h-w", transactions: [{ account: "bank", date: "2026-08-10", amount: -1404, description: "行銀跨轉" }] })
     const n = { account: "card", date: "2026-08-10", amount: 1404, description: "暫記轉入", external_id: "notice:h-1:0", provisional: true }

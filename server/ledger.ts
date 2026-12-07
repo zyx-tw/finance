@@ -435,7 +435,14 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         for (const step of steps) {
           db.query("update batch_undo set void = 1 where seq = ?").run(step.seq)
           if (gone.has(Number(step.key))) continue
-          if (!same(READ.row(step.key), step.after) || !step.before || pairedElsewhere(Number(step.key))) {
+          if (!same(READ.row(step.key), step.after) || !step.before) {
+            result.kept++
+            continue
+          }
+          const other = pairedElsewhere(Number(step.key))
+          if (other) {
+            // As above: the batch that paired the other row owns this side now.
+            db.query("insert into batch_undo (batch, kind, key, before, after, partner) values (?, 'row', ?, ?, ?, ?)").run(other.batch, step.key, step.before, JSON.stringify(READ.row(step.key)), Number(other.key))
             result.kept++
             continue
           }
