@@ -168,11 +168,31 @@ function outcome(result: Posted): { status: Entry["status"]; reason?: string } {
     result.status >= 500
   )
     return { status: "retry", reason: `http-${result.status}` }
+  const unknown = /^unknown account (\S+)$/.exec(result.error ?? "")?.[1]
+  if (result.status === 422 && unknown)
+    return { status: "failed", reason: `unknown-account:${unknown}` }
   // 4xx: no parser knows it, the totals differ, the password is wrong, or the account is unknown.
   return {
     status: "failed",
     reason: `http-${result.status}:${result.error ?? ""}`.slice(0, 120),
   }
+}
+
+/** The ledger's account ids, read once per run; null when they could not be read. */
+let accounts: Set<string> | null | undefined
+async function known() {
+  if (accounts !== undefined) return accounts
+  const res = await fetch(`${URL_BASE}/api/v1/accounts`, {
+    headers: { authorization: `Bearer ${token()}` },
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => null)
+  if (res?.status === 401 || res?.status === 403) throw new Refused()
+  // Unread, the server's own check decides for this run.
+  const list = res?.ok
+    ? ((await res.json().catch(() => null)) as { id: string }[] | null)
+    : null
+  accounts = Array.isArray(list) ? new Set(list.map((a) => a.id)) : null
+  return accounts
 }
 
 /** The token was refused: nothing in this run can be imported, and no mail is to blame. */
@@ -190,12 +210,13 @@ async function handle(m: Found) {
     .sort()
     .join(",")
   const seen = state.messages[m.id]
-  if (seen?.status === "done") return
-  if (
-    seen?.status === "failed" &&
-    !(seen.reason?.startsWith("unverified") && seen.copies !== held)
-  )
-    return
+  // Looked at again: mail judged without a verified copy once a new copy arrives,
+  // and a notice for an account that is in the ledger now.
+  const again =
+    (seen?.reason?.startsWith("unverified") && seen.copies !== held) ||
+    (seen?.reason?.startsWith("unknown-account:") &&
+      (await known())?.has(seen.reason.slice("unknown-account:".length)))
+  if ((seen?.status === "done" || seen?.status === "failed") && !again) return
   const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
   const mark = (status: Entry["status"], kind: string, reason?: string) => {
     const final = status === "retry" && attempts >= TRIES ? "failed" : status
@@ -243,9 +264,11 @@ async function handle(m: Found) {
     const kind = classify(subject, any ? (await pdfsOf(any)).length : 0)
     if (kind === "skip") {
       count.skipped++
+      // Judged from a copy nobody verified: a later Outlook copy is read again.
       state.messages[m.id] = {
         status: "done",
         kind,
+        reason: "unverified-skip",
         attempts,
         at: now.toISOString(),
         copies: held,
@@ -290,6 +313,13 @@ async function handle(m: Found) {
       return
     }
     count.notices++
+    // An account the ledger does not have yet: no post, and the mail is read again once it does.
+    const list = await known()
+    const missing = list && notice.rows.find((r) => !list.has(r.account))
+    if (missing) {
+      mark("failed", kind, `unknown-account:${missing.account}`)
+      return
+    }
     if (DRY) return
     const result = await post({
       rows: notice.rows.map((r) => ({ ...r, provisional: true })),

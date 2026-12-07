@@ -818,6 +818,63 @@ describe("provisional rows from bank notices", () => {
     expect(await dec()).toEqual([["card", "expense"]])
   })
 
+  test("as many notices settle as can pair, whatever the order (#42)", async () => {
+    await notice("mx-a", "2026-06-07", -1320, "最大配對", 0)
+    await notice("mx-a", "2026-06-10", -1320, "最大配對", 1)
+    // Nearest first, the 10th would take the 10th and leave the 7th with nothing in reach.
+    expect(await statement("mx-s", [
+      { date: "2026-06-10", amount: -1320, description: "最大配對 甲" },
+      { date: "2026-06-12", amount: -1320, description: "最大配對 乙" },
+    ])).toMatchObject({ replaced: 2, unmatched: 0 })
+    // The statement first, then both notices in one mail: the same 2 pairs.
+    await statement("my-s", [
+      { date: "2026-05-10", amount: -1321, description: "先對帳 甲" },
+      { date: "2026-05-12", amount: -1321, description: "先對帳 乙" },
+    ])
+    expect(await body(send({ batch: "my-n", transactions: [
+      { account: "card", date: "2026-05-10", amount: -1321, description: "先通知", external_id: "notice:my-n:0", provisional: true },
+      { account: "card", date: "2026-05-07", amount: -1321, description: "先通知", external_id: "notice:my-n:1", provisional: true },
+    ] }))).toMatchObject({ inserted: 0, settled: 2 })
+  })
+
+  test("a notice settled in its own payload leaves no id behind for a later row to take", async () => {
+    const sent = await body(send({ batch: "ti-s", transactions: [
+      { account: "card", date: "2025-03-10", amount: -1324, description: "同批對帳" },
+      { account: "card", date: "2025-03-10", amount: -1324, description: "同批通知", external_id: "notice:ti-s:0", provisional: true },
+    ] }))
+    expect(sent).toMatchObject({ inserted: 1, settled: 1 })
+    await statement("ti-x", [{ date: "2025-03-11", amount: -9, description: "之後的列" }])
+    // Another batch sends the notice again, so it comes back when the first payload goes.
+    await body(send({ batch: "ti-c", transactions: [{ account: "card", date: "2025-03-10", amount: -1324, description: "同批通知", external_id: "notice:ti-s:0", provisional: true }] }))
+    expect((await req("/api/v1/batches/ti-s/revert", { method: "POST" })).status).toBe(200)
+    expect((await rows("同批通知")).map(r => r.provisional)).toEqual([true])
+    expect((await rows("之後的列")).length).toBe(1)
+  })
+
+  test("a notice after its statement settles, and the statement batch still reverts after a later row", async () => {
+    await statement("hw-s", [{ date: "2025-06-10", amount: -1326, description: "先到的對帳" }])
+    expect(await notice("hw-n", "2025-06-10", -1326, "後到的通知")).toMatchObject({ inserted: 0, settled: 1 })
+    await statement("hw-x", [{ date: "2025-06-11", amount: -11, description: "再之後的列" }])
+    expect((await req("/api/v1/batches/hw-s/revert", { method: "POST" })).status).toBe(200)
+    expect((await rows("後到的通知")).map(r => r.provisional)).toEqual([true])
+  })
+
+  test("a notice a statement passed over stays open through other imports", async () => {
+    await notice("po-n", "2026-04-22", -1322, "跳過的通知")
+    expect(await statement("po-s", [{ date: "2026-04-20", amount: -1322, description: "跳過的通知" }])).toMatchObject({ replaced: 0 })
+    await statement("po-x", [{ date: "2026-04-25", amount: -5, description: "無關的列" }])
+    await notice("po-y", "2026-04-23", -6, "無關的通知")
+    expect((await rows("跳過的通知")).map(r => r.provisional).sort()).toEqual([false, true])
+  })
+
+  test("unmatched notices count from the day after the previous closing", async () => {
+    const period = (batch: string, p: string, closing: string, row: { date: string; amount: number; description: string }) =>
+      body(send({ batch, statements: [{ account: "card", period: p, closing_date: closing, amount_due: 0 }], transactions: [{ account: "card", ...row }] }))
+    await period("uw-1", "2026-02", "2026-02-20", { date: "2026-02-15", amount: -7, description: "結帳期一" })
+    await notice("uw-n", "2026-02-25", -1323, "期間內沒對到")
+    expect(await period("uw-2", "2026-03", "2026-03-20", { date: "2026-03-15", amount: -8, description: "結帳期二" })).toMatchObject({ unmatched: 1 })
+  })
+
   test("provisional must be a boolean", async () => {
     expect((await send({ transactions: [{ account: "card", date: "2026-12-20", amount: -1, description: "x", provisional: "yes" }] })).status).toBe(422)
   })
