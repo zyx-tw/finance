@@ -255,7 +255,9 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           if (ours.has(o.id)) return to !== undefined && n.date <= to
           // A statement row already in the ledger: only a notice that just arrived. One it passed over before stays so.
           return fresh.has(n.id)
-        }, fresh, () => batch, (_, key, before, after) => undo("row", key, before, after))
+        }, fresh, () => batch, (owning, key, before, after) =>
+          db.query("insert into batch_undo (batch, kind, key, before, after) values (?, 'row', ?, ?, ?)").run(owning, key, JSON.stringify(before), JSON.stringify(after)),
+        )
         // A notice that just arrived was settled, not added; one already in the ledger was replaced.
         result.inserted -= done.fresh
         result.settled += done.fresh
@@ -476,7 +478,18 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       for (const r of returned.values()) groups.set(`${r.account_id}|${r.amount}`, { account: r.account_id, amount: r.amount })
       for (const { account, amount } of groups.values()) {
         const owner = (official: number, notice: NoticeRow) => (db.query("select batch from transactions where id = ?").get(official) as { batch: string | null }).batch ?? notice.batch!
-        result.settled += settleNotices(account, amount, (_, n) => returned.has(n.id), new Set(), owner, (owning, key, before, after) =>
+        // Only a pair an import would have made: with a statement row that came before the notice, or with one
+        // of a later statement whose rows reach the notice's date. A notice a statement passed over stays open.
+        const order = (b: string | null) => (b ? ((db.query("select rowid as r from batches where id = ?").get(b) as { r: number } | null)?.r ?? 0) : 0)
+        const reach = (b: string) => (db.query("select max(date) as d from transactions where batch = ? and account_id = ? and provisional = 0").get(b, account) as { d: string | null }).d
+        const allowed = (o: { id: number }, n: NoticeRow) => {
+          if (!returned.has(n.id)) return false
+          const b = (db.query("select batch from transactions where id = ?").get(o.id) as { batch: string | null }).batch
+          if (order(b) < order(n.batch)) return true
+          const to = b ? reach(b) : null
+          return to !== null && n.date <= to
+        }
+        result.settled += settleNotices(account, amount, allowed, new Set(), owner, (owning, key, before, after) =>
           db.query("insert into batch_undo (batch, kind, key, before, after) values (?, 'row', ?, ?, ?)").run(owning, key, JSON.stringify(before), JSON.stringify(after)),
         ).replaced
       }
@@ -553,7 +566,13 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     const pairs = maxMatching(free, notices, (o, n) => Math.abs(Date.parse(o.date) - Date.parse(n.date)) <= SETTLE_DAYS * 86_400_000 && allowed(o, n))
     for (const [o, p] of pairs) {
       // A choice made by hand on the notice row holds for the statement row.
-      if (p.category_source === "user") db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
+      // The step goes with the notice's batch: taking the notice back takes its choice back too.
+      if (p.category_source === "user") {
+        const was = filed(db.query("select kind, category, category_source from transactions where id = ?").get(o.id) as Filed)
+        const now: Filed = { kind: p.kind, category: p.category, category_source: "user" }
+        db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
+        if (JSON.stringify(was) !== JSON.stringify(now)) journal(p.batch ?? owner(o.id, p), String(o.id), was, now)
+      }
       // A row paired with the notice row stands alone again, so it can pair with the statement row.
       for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
         if (Number(step.key) === p.id || !step.before) continue
