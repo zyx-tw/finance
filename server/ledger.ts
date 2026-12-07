@@ -247,7 +247,11 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       for (const { account, amount } of touched.values()) {
         const notices = db.query("select * from transactions where account_id = ? and amount = ? and provisional = 1").all(account, amount) as Row[]
         if (!notices.length) continue
-        const free = db.query("select id, date from transactions where account_id = ? and amount = ? and provisional = 0 and id not in (select official from settled)").all(account, amount) as { id: number; date: string }[]
+        // Only statement rows within reach of an open notice: a common amount has many rows over the years.
+        const free = db.query(
+          `select id, date from transactions t where account_id = ?1 and amount = ?2 and provisional = 0 and id not in (select official from settled)
+           and exists (select 1 from transactions n where n.account_id = ?1 and n.amount = ?2 and n.provisional = 1 and abs(julianday(n.date) - julianday(t.date)) <= ${SETTLE_DAYS})`,
+        ).all(account, amount) as { id: number; date: string }[]
         const to = spans.get(account)?.to
         const pairs = maxMatching(free, notices, (o, n) => {
           if (Math.abs(Date.parse(o.date) - Date.parse(n.date)) > SETTLE_DAYS * 86_400_000) return false
