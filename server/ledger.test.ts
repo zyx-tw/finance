@@ -837,6 +837,20 @@ describe("provisional rows from bank notices", () => {
     ] }))).toMatchObject({ inserted: 0, settled: 2 })
   })
 
+  test("a notice settled in its own payload leaves no id behind for a later row to take", async () => {
+    const sent = await body(send({ batch: "ti-s", transactions: [
+      { account: "card", date: "2025-03-10", amount: -1324, description: "同批對帳" },
+      { account: "card", date: "2025-03-10", amount: -1324, description: "同批通知", external_id: "notice:ti-s:0", provisional: true },
+    ] }))
+    expect(sent).toMatchObject({ inserted: 1, settled: 1 })
+    await statement("ti-x", [{ date: "2025-03-11", amount: -9, description: "之後的列" }])
+    // Another batch sends the notice again, so it comes back when the first payload goes.
+    await body(send({ batch: "ti-c", transactions: [{ account: "card", date: "2025-03-10", amount: -1324, description: "同批通知", external_id: "notice:ti-s:0", provisional: true }] }))
+    expect((await req("/api/v1/batches/ti-s/revert", { method: "POST" })).status).toBe(200)
+    expect((await rows("同批通知")).map(r => r.provisional)).toEqual([true])
+    expect((await rows("之後的列")).length).toBe(1)
+  })
+
   test("a notice a statement passed over stays open through other imports", async () => {
     await notice("po-n", "2026-04-22", -1322, "跳過的通知")
     expect(await statement("po-s", [{ date: "2026-04-20", amount: -1322, description: "跳過的通知" }])).toMatchObject({ replaced: 0 })

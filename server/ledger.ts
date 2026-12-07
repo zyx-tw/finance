@@ -273,7 +273,10 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             undo("row", step.key, now, back)
           }
           db.query("delete from transactions where id = ?").run(p.id)
-          settle.run(account, p.external_id, o.id, batch, JSON.stringify(p))
+          // A notice that just arrived never stood as a row anyone saw: it keeps no id, and gets a new one if it comes back.
+          const kept: Partial<typeof p> = { ...p }
+          delete kept.id
+          settle.run(account, p.external_id, o.id, batch, JSON.stringify(fresh.has(p.id) ? kept : p))
           // A notice that just arrived was settled, not added; one already in the ledger was replaced.
           if (fresh.has(p.id)) {
             result.inserted--
