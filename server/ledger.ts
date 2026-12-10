@@ -23,12 +23,13 @@ export type Tx = {
   kind: TxKind
   category: string | null
   category_source: string | null
+  note: string | null
 }
 
 /** Journal steps of batches still in place, not undone already. */
 const LIVE = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
 /** Every column of a transaction, to put a whole row back as it was. */
-const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "description", "merchant", "kind", "category", "category_source", "external_id", "source", "batch", "created_at", "provisional"] as const
+const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "description", "merchant", "kind", "category", "category_source", "external_id", "source", "batch", "created_at", "provisional", "note"] as const
 /** A provisional row and a statement row are one transaction when the account and amount agree within this many days. */
 const SETTLE_DAYS = 3
 
@@ -583,6 +584,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
         if (JSON.stringify(was) !== JSON.stringify(now)) journal(p.batch ?? owner(o.id, p), String(o.id), was, now)
       }
+      // A note written on the notice row stays with the payment.
+      if (p.note) db.query("update transactions set note = coalesce(note, ?) where id = ?").run(p.note, o.id)
       // A row paired with the notice row stands alone again, so it can pair with the statement row.
       for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
         if (Number(step.key) === p.id || !step.before) continue
@@ -734,18 +737,24 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     if (filter.month) add("date like ?", `${filter.month}-%`)
     if (filter.account) add("account_id = ?", filter.account)
     if (filter.category) add("category = ?", filter.category)
-    if (filter.q) add("(merchant like ? or description like ?)", `%${normalize(filter.q)}%`, `%${filter.q}%`)
+    if (filter.q) add("(merchant like ? or description like ? or note like ?)", `%${normalize(filter.q)}%`, `%${filter.q}%`, `%${filter.q}%`)
     if (filter.inbox) where.push("kind in ('expense', 'income') and category is null")
     const rows = db
-      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, provisional from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
+      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, provisional, note from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
       .all(...args, Math.min(Math.max(filter.limit ?? 500, 1), 2000)) as (Tx & { provisional: number })[]
     return rows.map(r => ({ ...r, amount: money(r.amount), provisional: r.provisional === 1 }))
   }
 
   /** A choice made by hand: it holds for this row, and for the merchant's other rows nobody chose. */
-  function setCategory(id: number, patch: { category?: unknown; kind?: unknown }) {
+  function setCategory(id: number, patch: { category?: unknown; kind?: unknown; note?: unknown }) {
     const row = db.query("select id, merchant, kind, amount from transactions where id = ?").get(id) as { id: number; merchant: string; kind: TxKind; amount: number } | null
     if (!row) throw new HttpError(404)
+    // A note belongs to this row only: the merchant's other rows were other payments.
+    if (patch.note !== undefined) {
+      if (patch.note !== null && typeof patch.note !== "string") throw new HttpError(422, "note must be a string or null")
+      const note = typeof patch.note === "string" ? patch.note.trim().slice(0, 500) : ""
+      db.query("update transactions set note = ? where id = ?").run(note || null, id)
+    }
     // What a hand-set row may change on the merchant's other rows: anything a person did not set.
     const OTHERS = "merchant = ? and id != ? and (category_source is null or category_source != 'user')"
     let same = 0

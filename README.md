@@ -79,7 +79,7 @@ Every route takes `Authorization: Bearer <FINANCE_TOKEN>` or a signed-in browser
 | `POST /api/v1/batches/<id>/revert` | takes an import back; a value a later import changed again is kept and counted |
 | `GET /api/v1/summary?month=` | net worth, income, spending, savings rate, runway, categories, every month |
 | `GET /api/v1/transactions?month=&account=&category=&q=&inbox=1` | lists transactions, newest first; `inbox=1` keeps the rows with no category |
-| `PATCH /api/v1/transactions/<id>` | sets `category`, or `kind` to `transfer`; a category on a transfer makes it a cost or an income again |
+| `PATCH /api/v1/transactions/<id>` | sets `category`, or `kind` to `transfer`; a category on a transfer makes it a cost or an income again; `note` says what the payment really was, on this row only (`""` or `null` clears it), and search matches it |
 | `GET /api/v1/recurring` | subscriptions with the next date and the monthly total |
 | `GET /api/v1/cards` | each card's cycle and next due date |
 | `GET /api/v1/accounts` | accounts with the latest balance |
