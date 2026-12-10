@@ -21,7 +21,13 @@ import { connect } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import PostalMime from "postal-mime"
-import { classify, fromDomain, isBank, verifyOutlookCopy } from "./mail"
+import {
+  classify,
+  fromDomain,
+  GATE_VERSION,
+  isBank,
+  verifyOutlookCopy,
+} from "./mail"
 import { parseNotice } from "./notices"
 
 type Found = { id: string; date: string; from_addr: string; subject: string }
@@ -37,6 +43,8 @@ type Entry = {
   copies?: string
   /** When the mail was sent, so mail waiting for its account is read again however old it is. */
   sent?: string
+  /** The GATE_VERSION that judged it: a refusal by an older gate is read again. */
+  gate?: number
 }
 type State = { messages: Record<string, Entry> }
 
@@ -86,11 +94,15 @@ const token = () =>
     encoding: "utf8",
   }).trim()
 
+/** Refused by the sender check of an older gate: worth reading again with this one. */
+const stale = (e: Entry) =>
+  !!e.reason?.startsWith("unverified:") && (e.gate ?? 1) !== GATE_VERSION
+
 // The last 14 days, and back to the oldest message still waiting: for its account to exist, or for a retry.
 // Older mail is looked at only for the messages that wait, so the cutoff holds for everything else.
 const waiting = new Map(
   Object.entries(state.messages)
-    .filter(([, e]) => e.sent && (e.status === "retry" || (e.status === "failed" && e.reason?.startsWith("unknown-account:"))))
+    .filter(([, e]) => e.sent && (e.status === "retry" || (e.status === "failed" && (e.reason?.startsWith("unknown-account:") || stale(e)))))
     .map(([id, e]) => [id, new Date(e.sent!).toISOString().slice(0, 10)])
 )
 const cutoff = option("--since") ?? new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)
@@ -222,6 +234,7 @@ async function handle(m: Found) {
   // and a notice for an account that is in the ledger now.
   const again =
     (seen?.reason?.startsWith("unverified") && seen.copies !== held) ||
+    (seen?.status === "failed" && stale(seen)) ||
     (seen?.reason?.startsWith("unknown-account:") &&
       (await known())?.has(seen.reason.slice("unknown-account:".length)))
   if ((seen?.status === "done" || seen?.status === "failed") && !again) return
@@ -236,6 +249,7 @@ async function handle(m: Found) {
       at: now.toISOString(),
       copies: held,
       sent: m.date,
+      gate: GATE_VERSION,
     }
     if (final === "failed") {
       count.failed++

@@ -68,12 +68,69 @@ export function fromDomain(from: string | undefined): string | null {
 export type Verdict =
   { ok: true; domain: string } | { ok: false; reason: string }
 
+/** Bump when verifyOutlookCopy changes, so the runner reads its earlier refusals again. */
+export const GATE_VERSION = 2
+
+/**
+ * The host of the hop where the mail entered Microsoft from the internet: the
+ * first Received whose "by" host is <host>.mail.protection.outlook.com, the
+ * whole token, so "…outlook.com.evil.test" is someone else. Null when no hop is.
+ */
+function ingress(all: { name: string; value: string }[]) {
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].name !== "received") continue
+    const value = bare(all[i].value)
+    const by = value && /(?:^|\s)by\s+(\S+)/i.exec(value)?.[1].toLowerCase()
+    const host = by && /^([a-z0-9-]+)\.mail\.protection\.outlook\.com$/.exec(by)?.[1]
+    if (host) return { at: i, host }
+  }
+  return null
+}
+
+/** Headers Microsoft writes above the internet hop on every copy measured; nothing else may sit there. */
+const ABOVE_INGRESS = new Set([
+  "received",
+  "received-spf",
+  "authentication-results",
+  "arc-authentication-results",
+  "arc-message-signature",
+  "arc-seal",
+])
+
 /**
  * Whether a copy fetched from the Outlook mailbox really came from a bank.
- * Microsoft puts its own Authentication-Results at the top when the mail
- * arrives; any such header lower down came with the mail and proves nothing.
- * Its DMARC result must pass for the very domain in From, and that domain must
- * be a bank's. A copy from any other mailbox is not trusted here.
+ *
+ * Only copies from the Outlook account's own fetch reach this (mail-cli.ts),
+ * so Microsoft is the receiver, and the question is which result Microsoft
+ * wrote. Headers are prepended as mail travels, so whatever the sender wrote
+ * sits below the hop where the mail entered Microsoft (a Received "by
+ * <host>.mail.protection.outlook.com"). Measured on 271 Outlook copies from
+ * 2026-11 to 2026-12-10:
+ *
+ * - Every copy with that hop has exactly one Authentication-Results, above it.
+ * - A result the sender brought is renamed Authentication-Results-Original and
+ *   sits below the hop (3 copies).
+ * - Above the hop there are only Received, Received-SPF, Authentication-Results
+ *   and ARC-* headers.
+ * - X-MS-Exchange-Organization-AuthSource names the same host as the hop, and
+ *   X-MS-Exchange-Organization-AuthAs is Anonymous, once each.
+ * - The result starts with the id "mx.microsoft.com 1;" (262) or with no id at
+ *   all, straight at "spf=" (9, all from 2026-12-03 on). RFC 8601 asks for the
+ *   id; Microsoft's own documentation shows results without it.
+ *
+ * So the gate wants: the hop, exactly one Authentication-Results in the whole
+ * header block and above the hop, only the headers listed above the hop, one
+ * AuthSource naming the hop's host, one AuthAs of Anonymous, one compauth=, and
+ * either Microsoft's id or none. A sender who forges a result lands below the
+ * hop, which makes two results: refused. The id alone proves nothing, as a
+ * forger can write it too; the position does the work. The X-MS fields and
+ * compauth= are checked because every copy has them, not because a sender is
+ * known to be unable to write them (that is inferred from Exchange's header
+ * firewall, not measured): the exactly-once counts are what refuse a copy
+ * where Microsoft left a forged one in place.
+ *
+ * The DMARC result in it must pass for the very domain in From, and that
+ * domain must be a bank's. A copy from any other mailbox is not trusted here.
  */
 export function verifyOutlookCopy(raw: string): Verdict {
   const all = headers(raw)
@@ -83,13 +140,30 @@ export function verifyOutlookCopy(raw: string): Verdict {
   const domain = fromDomain(froms[0].value)
   if (!domain) return { ok: false, reason: "from" }
   if (!isBank(domain)) return { ok: false, reason: "not-a-bank" }
-  const found = all.find((h) => h.name === "authentication-results")
-  const value = found && bare(found.value)
-  if (found && value === null) return { ok: false, reason: "malformed" }
-  const top = found && value != null ? { ...found, value } : undefined
-  // The receiver's id is the header's first word, exactly; "mx.microsoft.com.other.test" is someone else.
-  if (!top || !/^mx\.microsoft\.com(\s+\d+)?\s*;/i.test(top.value))
+  const hop = ingress(all)
+  if (!hop) return { ok: false, reason: "no-ingress" }
+  if (all.slice(0, hop.at).some((h) => !ABOVE_INGRESS.has(h.name)))
+    return { ok: false, reason: "above-ingress" }
+  const results = all
+    .map((h, i) => ({ ...h, i }))
+    .filter((h) => h.name === "authentication-results")
+  if (results.length !== 1 || results[0].i > hop.at)
     return { ok: false, reason: "no-receiver-result" }
+  const one = (name: string) => {
+    const found = all.filter((h) => h.name === name)
+    return found.length === 1 ? found[0].value.trim().toLowerCase() : null
+  }
+  const source = one("x-ms-exchange-organization-authsource")
+  if (source?.split(".")[0] !== hop.host || one("x-ms-exchange-organization-authas") !== "anonymous")
+    return { ok: false, reason: "not-from-internet" }
+  const value = bare(results[0].value)
+  if (value === null) return { ok: false, reason: "malformed" }
+  const top = { value }
+  // The receiver's id is the header's first word, exactly, or absent: "mx.microsoft.com.other.test" is someone else.
+  if (!/^\s*(?:mx\.microsoft\.com(?:\s+\d+)?\s*;|spf=)/i.test(top.value))
+    return { ok: false, reason: "no-receiver-result" }
+  if ((top.value.match(/\bcompauth=/gi) ?? []).length !== 1)
+    return { ok: false, reason: "compauth" }
   // One result per header: a second dmarc= means the header is not one receiver's own.
   if ((top.value.match(/\bdmarc=/gi) ?? []).length !== 1)
     return { ok: false, reason: "dmarc" }
