@@ -29,6 +29,8 @@ export type Transaction = {
   category: string | null
   /** From a bank's notice: the statement's own row replaces it. */
   provisional: boolean
+  /** What the payment really was, written by hand. */
+  note: string | null
 }
 
 export type Recurring = {

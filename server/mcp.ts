@@ -31,7 +31,7 @@ export function createMcp(ledger: Ledger) {
     },
     {
       name: "list_transactions",
-      description: "Transactions, newest first. A negative amount left the account. Filter by month, account id, category or a search text; inbox=true lists rows that still have no category.",
+      description: "Transactions, newest first. A negative amount left the account. Filter by month, account id, category or a search text (matches the description, the merchant and the note); inbox=true lists rows that still have no category.",
       inputSchema: object({ month, account: { type: "string" }, category: { type: "string", enum: [...CATEGORIES] }, q: { type: "string" }, inbox: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: 2000 } }),
       run: args => ledger.transactions({ month: str(args.month), account: str(args.account), category: str(args.category), q: str(args.q), inbox: args.inbox === true, limit: typeof args.limit === "number" ? args.limit : 200 }),
     },
@@ -49,9 +49,10 @@ export function createMcp(ledger: Ledger) {
     },
     {
       name: "set_category",
-      description: "Set one transaction's category, or mark it as a transfer between own accounts with kind=transfer. The merchant's other rows that nobody set by hand follow the category.",
-      inputSchema: object({ id: { type: "integer" }, category: { type: "string", enum: [...CATEGORIES] }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] } }, ["id"]),
-      run: args => ledger.setCategory(Number(args.id), { category: args.category, kind: args.kind }),
+      description:
+        "Set one transaction's category, or mark it as a transfer between own accounts with kind=transfer. The merchant's other rows that nobody set by hand follow the category. note says what the payment really was (shown beside the description, found by search); it stays on this row only, and an empty string clears it.",
+      inputSchema: object({ id: { type: "integer" }, category: { type: "string", enum: [...CATEGORIES] }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] }, note: { type: "string", maxLength: 500 } }, ["id"]),
+      run: args => ledger.setCategory(Number(args.id), { category: args.category, kind: args.kind, note: args.note }),
     },
     {
       name: "import",

@@ -159,6 +159,18 @@ test("a category set by hand follows to the merchant's other rows", async () => 
   expect((await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ category: "Nope" }) })).status).toBe(422)
 })
 
+test("a note stays on its row, shows in the list and is found by search", async () => {
+  const [row, other] = await body(req("/api/v1/transactions?q=咖啡店"))
+  await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: "  講座鐘點費  " }) })
+  const found = await body(req(`/api/v1/transactions?q=${encodeURIComponent("鐘點")}`))
+  expect(found.map((t: { id: number }) => t.id)).toEqual([row.id])
+  expect(found[0].note).toBe("講座鐘點費")
+  expect((await body(req("/api/v1/transactions?q=咖啡店"))).find((t: { id: number }) => t.id === other.id).note).toBeNull()
+  expect((await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: 5 }) })).status).toBe(422)
+  await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: "" }) })
+  expect(await body(req(`/api/v1/transactions?q=${encodeURIComponent("鐘點")}`))).toEqual([])
+})
+
 test("mcp lists its tools and answers a call", async () => {
   expect((await mcp("initialize", { protocolVersion: "2025-06-18" })).result.serverInfo.name).toBe("finance")
   expect((await mcp("tools/list")).result.tools.map((t: { name: string }) => t.name)).toContain("get_recurring")

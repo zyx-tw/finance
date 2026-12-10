@@ -118,6 +118,8 @@ export function openDb(path: string) {
     db.run("create index if not exists transactions_batch on transactions(batch)")
   }
   if (!columns.some(c => c.name === "provisional")) db.run("alter table transactions add column provisional integer not null default 0")
+  // What a row really was, written by hand: the bank's description often names only the payer.
+  if (!columns.some(c => c.name === "note")) db.run("alter table transactions add column note text")
   return db
 }
 
