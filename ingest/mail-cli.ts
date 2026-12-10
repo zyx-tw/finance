@@ -21,7 +21,13 @@ import { connect } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import PostalMime from "postal-mime"
-import { classify, fromDomain, isBank, verifyOutlookCopy } from "./mail"
+import {
+  classify,
+  fromDomain,
+  GATE_VERSION,
+  isBank,
+  verifyOutlookCopy,
+} from "./mail"
 import { parseNotice } from "./notices"
 
 type Found = { id: string; date: string; from_addr: string; subject: string }
@@ -37,6 +43,8 @@ type Entry = {
   copies?: string
   /** When the mail was sent, so mail waiting for its account is read again however old it is. */
   sent?: string
+  /** The GATE_VERSION that judged it: a refusal by an older gate is read again. */
+  gate?: number
 }
 type State = { messages: Record<string, Entry> }
 
@@ -86,11 +94,19 @@ const token = () =>
     encoding: "utf8",
   }).trim()
 
+/**
+ * Judged without a verified copy by an older gate, refused or skipped: worth
+ * reading again with this one. Each is read again once, as every entry this
+ * run writes carries the current GATE_VERSION.
+ */
+const stale = (e: Entry | undefined) =>
+  !!e?.reason?.startsWith("unverified") && (e.gate ?? 1) !== GATE_VERSION
+
 // The last 14 days, and back to the oldest message still waiting: for its account to exist, or for a retry.
 // Older mail is looked at only for the messages that wait, so the cutoff holds for everything else.
 const waiting = new Map(
   Object.entries(state.messages)
-    .filter(([, e]) => e.sent && (e.status === "retry" || (e.status === "failed" && e.reason?.startsWith("unknown-account:"))))
+    .filter(([, e]) => e.sent && (e.status === "retry" || stale(e) || (e.status === "failed" && e.reason?.startsWith("unknown-account:"))))
     .map(([id, e]) => [id, new Date(e.sent!).toISOString().slice(0, 10)])
 )
 const cutoff = option("--since") ?? new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)
@@ -222,12 +238,20 @@ async function handle(m: Found) {
   // and a notice for an account that is in the ledger now.
   const again =
     (seen?.reason?.startsWith("unverified") && seen.copies !== held) ||
+    stale(seen) ||
     (seen?.reason?.startsWith("unknown-account:") &&
       (await known())?.has(seen.reason.slice("unknown-account:".length)))
   if ((seen?.status === "done" || seen?.status === "failed") && !again) return
   const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
   const mark = (status: Entry["status"], kind: string, reason?: string) => {
     const final = status === "retry" && attempts >= TRIES ? "failed" : status
+    // The same refusal of the same copies, already reported: not news.
+    const told =
+      final === "failed" &&
+      seen?.status === "failed" &&
+      seen.told &&
+      seen.reason === reason &&
+      seen.copies === held
     state.messages[m.id] = {
       status: final,
       kind,
@@ -236,8 +260,10 @@ async function handle(m: Found) {
       at: now.toISOString(),
       copies: held,
       sent: m.date,
+      gate: GATE_VERSION,
+      ...(told ? { told } : {}),
     }
-    if (final === "failed") {
+    if (final === "failed" && !told) {
       count.failed++
       const key = `${kind} ${(reason ?? "").split(":").slice(0, 2).join(":")}`
       reasons[key] = (reasons[key] ?? 0) + 1
@@ -281,6 +307,8 @@ async function handle(m: Found) {
         attempts,
         at: now.toISOString(),
         copies: held,
+        sent: m.date,
+        gate: GATE_VERSION,
       }
       return
     }
@@ -372,7 +400,9 @@ for (const m of found) {
     // One unreadable copy or mail costs that mail one try, not the run.
     const seen = state.messages[m.id]
     // Already imported, or given up on and reported: leave it so, or it would be posted or reported again.
-    if (seen?.status === "done" || seen?.status === "failed") continue
+    // An entry an older gate judged is the exception: it goes through the bounded retries below.
+    if ((seen?.status === "done" || seen?.status === "failed") && !stale(seen))
+      continue
     const attempts = seen?.status === "retry" ? seen.attempts + 1 : 1
     state.messages[m.id] = {
       status: attempts >= TRIES ? "failed" : "retry",
@@ -381,6 +411,8 @@ for (const m of found) {
       attempts,
       at: now.toISOString(),
       copies: seen?.copies,
+      sent: seen?.sent ?? m.date,
+      gate: GATE_VERSION,
     }
     if (attempts >= TRIES) {
       count.failed++
