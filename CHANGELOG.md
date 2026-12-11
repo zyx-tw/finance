@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/zyx-tw/finance/compare/v0.1.0...v0.1.1) (2026-12-11)
+
+
+### Bug fixes
+
+* **ledger:** journal notes copied at settlement and validate a patch before writing ([#62](https://github.com/zyx-tw/finance/issues/62)) ([8c2f8b2](https://github.com/zyx-tw/finance/commit/8c2f8b2cdb165eabf2869d6e28afba296ddacf94)), closes [#59](https://github.com/zyx-tw/finance/issues/59) [#60](https://github.com/zyx-tw/finance/issues/60)
+
 ## [0.1.0](https://github.com/zyx-tw/finance/compare/v0.1.0...v0.1.0) (2026-12-10)
 
 
