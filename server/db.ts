@@ -73,7 +73,7 @@ export function openDb(path: string) {
     create table if not exists batch_undo (
       seq integer primary key autoincrement,
       batch text not null references batches(id),
-      kind text not null check (kind in ('account', 'balance', 'statement', 'row', 'claim')),
+      kind text not null check (kind in ('account', 'balance', 'statement', 'row', 'claim', 'note')),
       key text not null,
       before text,
       after text not null,
@@ -120,6 +120,20 @@ export function openDb(path: string) {
   if (!columns.some(c => c.name === "provisional")) db.run("alter table transactions add column provisional integer not null default 0")
   // What a row really was, written by hand: the bank's description often names only the payer.
   if (!columns.some(c => c.name === "note")) db.run("alter table transactions add column note text")
+  // A note an import copies onto a row is journaled too (kind 'note', 2026-12): widen the kind check.
+  // SQLite cannot change a check in place, so the table is copied into one with the new check, in one transaction.
+  const undo = db.query("select sql from sqlite_master where type = 'table' and name = 'batch_undo'").get() as { sql: string }
+  if (!undo.sql.includes("'note'")) {
+    db.transaction(() => {
+      db.run(`create table batch_undo_new (${undo.sql.slice(undo.sql.indexOf("(") + 1, undo.sql.lastIndexOf(")")).replace("'row', 'claim')", "'row', 'claim', 'note')")})`)
+      db.run("insert into batch_undo_new select * from batch_undo")
+      db.run("drop table batch_undo")
+      db.run("alter table batch_undo_new rename to batch_undo")
+      db.run("create index if not exists batch_undo_batch on batch_undo(batch)")
+      db.run("create index if not exists batch_undo_key on batch_undo(kind, key)")
+      db.run("create index if not exists batch_undo_partner on batch_undo(partner)")
+    })()
+  }
   return db
 }
 

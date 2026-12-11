@@ -39,6 +39,8 @@ const noticeKey = (account: string, externalId: string) => `notice:${account}|${
 /** How a row is filed: what a revert puts back. */
 type Filed = { kind: string; category: string | null; category_source: string | null }
 const filed = (row: Filed): Filed => ({ kind: row.kind, category: row.category, category_source: row.category_source })
+/** A row's note: what a revert puts back when an import copied one onto it. */
+type Noted = { note: string | null }
 
 /** A batch id: what an importer names its import, or what the server names it. */
 const BATCH = /^[a-z0-9][a-z0-9.:_-]*$/
@@ -256,8 +258,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           if (ours.has(o.id)) return to !== undefined && n.date <= to
           // A statement row already in the ledger: only a notice that just arrived. One it passed over before stays so.
           return fresh.has(n.id)
-        }, fresh, () => batch, (owning, key, before, after) =>
-          db.query("insert into batch_undo (batch, kind, key, before, after) values (?, 'row', ?, ?, ?)").run(owning, key, JSON.stringify(before), JSON.stringify(after)),
+        }, fresh, () => batch, (owning, kind, key, before, after) =>
+          db.query("insert into batch_undo (batch, kind, key, before, after) values (?, ?, ?, ?, ?)").run(owning, kind, key, JSON.stringify(before), JSON.stringify(after)),
         )
         // A notice that just arrived was settled, not added; one already in the ledger was replaced.
         result.inserted -= done.fresh
@@ -317,6 +319,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       balance: key => db.query("select amount from balances where account_id = ? and date = ?").get(...(JSON.parse(key) as [string, string])),
       statement: key => db.query("select closing_date, due_date, amount_due from statements where account_id = ? and period = ?").get(...(JSON.parse(key) as [string, string])),
       row: key => db.query("select kind, category, category_source from transactions where id = ?").get(Number(key)),
+      note: key => db.query("select note from transactions where id = ?").get(Number(key)),
       account: key => db.query("select name, kind, institution from accounts where id = ?").get(key),
     }
     // Writes a value back; null means the value did not exist before any batch.
@@ -331,6 +334,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         else db.query("delete from statements where account_id = ? and period = ?").run(account, period)
       } else if (kind === "row") {
         if (value) db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(value.kind as string, value.category as string | null, value.category_source as string | null, Number(key))
+      } else if (kind === "note") {
+        if (value) db.query("update transactions set note = ? where id = ?").run(value.note as string | null, Number(key))
       } else if (kind === "account") {
         if (value) db.query("update accounts set name = ?, kind = ?, institution = ? where id = ?").run(value.name as string, value.kind as string, value.institution as string, key)
         else {
@@ -411,8 +416,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
         // Its pair goes with it, as for a row handed over above.
         if (row.id !== undefined) db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(row.id), row.id as number)
-        // So does the category it set on its statement row.
-        db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is null and key = ?").run(claim.batch, batch, String(s.official))
+        // So do the category and the note it set on its statement row.
+        db.query("update batch_undo set batch = ? where batch = ? and kind in ('row', 'note') and partner is null and key = ?").run(claim.batch, batch, String(s.official))
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
       // A notice this batch sent itself goes with it, whoever keeps the statement row.
@@ -424,7 +429,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       // Each value this batch wrote, once, by its last write; accounts last, once nothing of this batch uses them.
       const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' and void = 0 group by kind, key order by kind = 'account', seq desc").all(batch) as { kind: string; key: string; seq: number }[]
       for (const { kind, key, seq } of mine) {
-        if (kind === "row" && gone.has(Number(key))) continue
+        if ((kind === "row" || kind === "note") && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step
         // A batch still in place wrote this value later: the value is its, not ours.
         if (db.query(`${live} and u.kind = ? and u.key = ? and u.seq > ?`).get(kind, key, seq)) {
@@ -499,8 +504,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           const to = b ? reach(b) : null
           return to !== null && n.date <= to
         }
-        result.settled += settleNotices(account, amount, allowed, new Set(), owner, (owning, key, before, after) =>
-          db.query("insert into batch_undo (batch, kind, key, before, after) values (?, 'row', ?, ?, ?)").run(owning, key, JSON.stringify(before), JSON.stringify(after)),
+        result.settled += settleNotices(account, amount, allowed, new Set(), owner, (owning, kind, key, before, after) =>
+          db.query("insert into batch_undo (batch, kind, key, before, after) values (?, ?, ?, ?, ?)").run(owning, kind, key, JSON.stringify(before), JSON.stringify(after)),
         ).replaced
       }
       // The journal records a pair only when a row first turns into a transfer; later imports re-pair rows
@@ -563,7 +568,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     allowed: (o: { id: number; date: string }, n: NoticeRow) => boolean,
     fresh: Set<number>,
     owner: (official: number, notice: NoticeRow) => string,
-    journal: (batch: string, key: string, before: Filed, after: Filed) => void,
+    journal: (batch: string, kind: "row" | "note", key: string, before: Filed | Noted, after: Filed | Noted) => void,
   ) {
     const done = { fresh: 0, replaced: 0 }
     const notices = db.query("select * from transactions where account_id = ? and amount = ? and provisional = 1").all(account, amount) as NoticeRow[]
@@ -582,10 +587,14 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       if (p.category_source === "user" && was.category_source !== "user") {
         const now: Filed = { kind: p.kind, category: p.category, category_source: "user" }
         db.query("update transactions set kind = ?, category = ?, category_source = 'user' where id = ?").run(p.kind, p.category, o.id)
-        if (JSON.stringify(was) !== JSON.stringify(now)) journal(p.batch ?? owner(o.id, p), String(o.id), was, now)
+        if (JSON.stringify(was) !== JSON.stringify(now)) journal(p.batch ?? owner(o.id, p), "row", String(o.id), was, now)
       }
-      // A note written on the notice row stays with the payment.
-      if (p.note) db.query("update transactions set note = coalesce(note, ?) where id = ?").run(p.note, o.id)
+      // A note written on the notice row stays with the payment, and goes with the notice's batch like its category.
+      const noted = db.query("select note from transactions where id = ?").get(o.id) as Noted
+      if (p.note && noted.note === null) {
+        db.query("update transactions set note = ? where id = ?").run(p.note, o.id)
+        journal(p.batch ?? owner(o.id, p), "note", String(o.id), noted, { note: p.note })
+      }
       // A row paired with the notice row stands alone again, so it can pair with the statement row.
       for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
         if (Number(step.key) === p.id || !step.before) continue
@@ -596,7 +605,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (JSON.stringify(now) !== step.after) continue
         const back = JSON.parse(step.before) as Filed
         db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(back.kind, back.category, back.category_source, Number(step.key))
-        journal(owner(o.id, p), step.key, now, back)
+        journal(owner(o.id, p), "row", step.key, now, back)
       }
       // Its id stays used, so no later row is given it.
       db.query("insert into meta (key, value) values ('tx_high_water', ?) on conflict(key) do update set value = max(value, excluded.value)").run(p.id)
@@ -749,36 +758,39 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
   function setCategory(id: number, patch: { category?: unknown; kind?: unknown; note?: unknown }) {
     const row = db.query("select id, merchant, kind, amount from transactions where id = ?").get(id) as { id: number; merchant: string; kind: TxKind; amount: number } | null
     if (!row) throw new HttpError(404)
-    // A note belongs to this row only: the merchant's other rows were other payments.
-    if (patch.note !== undefined) {
-      if (patch.note !== null && typeof patch.note !== "string") throw new HttpError(422, "note must be a string or null")
-      const note = typeof patch.note === "string" ? patch.note.trim().slice(0, 500) : ""
-      db.query("update transactions set note = ? where id = ?").run(note || null, id)
-    }
-    // What a hand-set row may change on the merchant's other rows: anything a person did not set.
-    const OTHERS = "merchant = ? and id != ? and (category_source is null or category_source != 'user')"
+    // Check every field before writing any, so a 422 leaves the row as it was.
+    if (patch.note !== undefined && patch.note !== null && typeof patch.note !== "string") throw new HttpError(422, "note must be a string or null")
+    if (patch.kind !== undefined && !TX_KINDS.includes(patch.kind as TxKind)) throw new HttpError(422, `kind must be one of ${TX_KINDS.join(", ")}`)
+    if (patch.category !== undefined && !CATEGORIES.includes(patch.category as (typeof CATEGORIES)[number])) throw new HttpError(422, `category must be one of ${CATEGORIES.join(", ")}`)
     let same = 0
-    if (patch.kind !== undefined) {
-      if (!TX_KINDS.includes(patch.kind as TxKind)) throw new HttpError(422, `kind must be one of ${TX_KINDS.join(", ")}`)
-      db.query("update transactions set kind = ?, category = case when ? = 'transfer' then null else category end, category_source = 'user' where id = ?").run(patch.kind as string, patch.kind as string, id)
-      // A merchant can be both a cost and a transfer (a landlord, a friend): only rows nobody and no rule placed, or the model placed, follow.
-      if (patch.kind === "transfer")
-        same = db.query(`update transactions set kind = 'transfer', category = null, category_source = 'merchant' where merchant = ? and id != ? and kind in ('expense', 'income') and (category_source is null or category_source = 'model')`).run(row.merchant, id).changes
-    }
-    if (patch.category !== undefined) {
-      if (!CATEGORIES.includes(patch.category as (typeof CATEGORIES)[number])) throw new HttpError(422, `category must be one of ${CATEGORIES.join(", ")}`)
-      // A category on a transfer says it was a cost or an income after all.
-      const kind = row.kind === "transfer" && patch.kind === undefined ? (row.amount > 0 ? "income" : "expense") : null
-      db.query("update transactions set category = ?, kind = coalesce(?, kind), category_source = 'user' where id = ?").run(patch.category as string, kind, id)
-      // The merchant's other rows follow, and so do its transfers that the model or this merchant's rule made, each back to a cost or an income by its sign.
-      same = db
-        .query(
-          `update transactions set category = ?, category_source = 'merchant',
-             kind = case when kind = 'transfer' then (case when amount > 0 then 'income' else 'expense' end) else kind end
-           where ${OTHERS} and kind != 'fee' and (kind != 'transfer' or category_source in ('model', 'merchant'))`,
-        )
-        .run(patch.category as string, row.merchant, id).changes
-    }
+    db.transaction(() => {
+      // A note belongs to this row only: the merchant's other rows were other payments.
+      if (patch.note !== undefined) {
+        const note = typeof patch.note === "string" ? patch.note.trim().slice(0, 500) : ""
+        db.query("update transactions set note = ? where id = ?").run(note || null, id)
+      }
+      // What a hand-set row may change on the merchant's other rows: anything a person did not set.
+      const OTHERS = "merchant = ? and id != ? and (category_source is null or category_source != 'user')"
+      if (patch.kind !== undefined) {
+        db.query("update transactions set kind = ?, category = case when ? = 'transfer' then null else category end, category_source = 'user' where id = ?").run(patch.kind as string, patch.kind as string, id)
+        // A merchant can be both a cost and a transfer (a landlord, a friend): only rows nobody and no rule placed, or the model placed, follow.
+        if (patch.kind === "transfer")
+          same = db.query(`update transactions set kind = 'transfer', category = null, category_source = 'merchant' where merchant = ? and id != ? and kind in ('expense', 'income') and (category_source is null or category_source = 'model')`).run(row.merchant, id).changes
+      }
+      if (patch.category !== undefined) {
+        // A category on a transfer says it was a cost or an income after all.
+        const kind = row.kind === "transfer" && patch.kind === undefined ? (row.amount > 0 ? "income" : "expense") : null
+        db.query("update transactions set category = ?, kind = coalesce(?, kind), category_source = 'user' where id = ?").run(patch.category as string, kind, id)
+        // The merchant's other rows follow, and so do its transfers that the model or this merchant's rule made, each back to a cost or an income by its sign.
+        same = db
+          .query(
+            `update transactions set category = ?, category_source = 'merchant',
+               kind = case when kind = 'transfer' then (case when amount > 0 then 'income' else 'expense' end) else kind end
+             where ${OTHERS} and kind != 'fee' and (kind != 'transfer' or category_source in ('model', 'merchant'))`,
+          )
+          .run(patch.category as string, row.merchant, id).changes
+      }
+    })()
     return { ok: true, same_merchant: same }
   }
 
