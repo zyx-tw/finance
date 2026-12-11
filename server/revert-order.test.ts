@@ -19,7 +19,8 @@ function ledger() {
   const patch = (id: number, b: unknown) => req(`/api/v1/transactions/${id}`, { method: "PATCH", body: JSON.stringify(b) })
   const idOf = (ext: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select id from transactions where external_id = ?").get(ext) as { id: number }; db.close(); return r.id }
   const idIn = (b: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select id from transactions where batch = ?").get(b) as { id: number }; db.close(); return r.id }
-  return { send, patch, idOf, idIn, revert: (b: string) => req(`/api/v1/batches/${b}/revert`, { method: "POST" }), snap, done: () => rmSync(dir, { recursive: true, force: true }) }
+  const noteOf = (ext: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select note from transactions where external_id = ?").get(ext) as { note: string | null }; db.close(); return r.note }
+  return { send, patch, idOf, idIn, noteOf, revert: (b: string) => req(`/api/v1/batches/${b}/revert`, { method: "POST" }), snap, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 const B: Record<string, unknown> = {
   "a-1": { batch: "a-1", transactions: [{ account: "card", date: "2025-06-03", amount: -700, description: "店 通知", external_id: "notice:a:0", provisional: true }] },
@@ -134,5 +135,39 @@ test("a notice another batch sent too keeps its category on the statement row wh
   await l.send(n("n2"))
   await l.revert("n1")
   expect(l.snap().tx.find(t => (t as { batch: string }).batch === "s1")).toMatchObject({ category: "Groceries", category_source: "user" })
+  l.done()
+})
+
+test("a note copied from a notice onto the statement row leaves with the notice batch", async () => {
+  const l = ledger()
+  await l.send(acct)
+  await l.send({ batch: "n-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 通知", external_id: "notice:n:0", provisional: true }] })
+  await l.patch(l.idOf("notice:n:0"), { note: "午餐" })
+  await l.send({ batch: "s-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 本筆", external_id: "s:0" }] })
+  expect(l.noteOf("s:0")).toBe("午餐")
+  await l.revert("n-1")
+  expect(l.noteOf("s:0")).toBeNull()
+  l.done()
+})
+
+test("a note edited by hand on the statement row stays when the notice batch goes", async () => {
+  const l = ledger()
+  await l.send(acct)
+  await l.send({ batch: "n-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 通知", external_id: "notice:n:0", provisional: true }] })
+  await l.patch(l.idOf("notice:n:0"), { note: "午餐" })
+  await l.send({ batch: "s-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 本筆", external_id: "s:0" }] })
+  await l.patch(l.idOf("s:0"), { note: "晚餐" })
+  await l.revert("n-1")
+  expect(l.noteOf("s:0")).toBe("晚餐")
+  l.done()
+})
+
+test("a statement row with its own note keeps it when a notice settles with it", async () => {
+  const l = ledger()
+  await l.send(acct)
+  await l.send({ batch: "s-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 本筆", external_id: "s:0" }] })
+  await l.patch(l.idOf("s:0"), { note: "晚餐" })
+  await l.send({ batch: "n-1", transactions: [{ account: "card", date: "2025-06-03", amount: -300, description: "店 通知", external_id: "notice:n:0", provisional: true }] })
+  expect(l.noteOf("s:0")).toBe("晚餐")
   l.done()
 })

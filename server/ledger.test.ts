@@ -167,6 +167,10 @@ test("a note stays on its row, shows in the list and is found by search", async 
   expect(found[0].note).toBe("講座鐘點費")
   expect((await body(req("/api/v1/transactions?q=咖啡店"))).find((t: { id: number }) => t.id === other.id).note).toBeNull()
   expect((await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: 5 }) })).status).toBe(422)
+  // A bad kind or category fails the whole patch: the note in it is not saved either.
+  expect((await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: "改了", category: "Nope" }) })).status).toBe(422)
+  expect((await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: null, kind: "nope" }) })).status).toBe(422)
+  expect((await body(req("/api/v1/transactions?q=講座"))).find((t: { id: number }) => t.id === row.id).note).toBe("講座鐘點費")
   await req(`/api/v1/transactions/${row.id}`, { method: "PATCH", body: JSON.stringify({ note: "" }) })
   expect(await body(req(`/api/v1/transactions?q=${encodeURIComponent("鐘點")}`))).toEqual([])
 })
