@@ -4,6 +4,11 @@
 
 <p><strong>A personal finance ledger that reads bank statements and finds what repeats.</strong></p>
 
+[![CI](https://img.shields.io/github/actions/workflow/status/zyx-tw/finance/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/zyx-tw/finance/actions)
+[![License](https://img.shields.io/github/license/zyx-tw/finance?style=flat-square)](LICENSE)
+
+**English** | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
+
 </div>
 
 You send it your statements. It shows your net worth, where each month's money went, which subscriptions you pay and when each card is due. An agent reads the same numbers over MCP.
@@ -110,6 +115,30 @@ flowchart LR
 ```
 
 A merge to `main` deploys itself: the pull request builds the bundle (`deploy/release.Dockerfile`), and land ships it to the finance CT, where carrel-deployd runs `deploy/carrel-start.sh`.
+
+## For AI agents
+
+Facts for coding agents and LLM tools. The rules for changing the code are in [AGENTS.md](AGENTS.md).
+
+- **Summary**: Bun server and React app for one person's ledger: it imports bank statements and notices, sorts rows into categories and finds recurring charges.
+- **Type**: service
+- **Interfaces**: HTTP `https://finance.zyx.tw` (app and `/api/v1`), MCP at `/mcp` (streamable HTTP, bearer token), CLI `bun ingest/cli.ts` and `bun ingest/mail-cli.ts`
+- **Install**: `bun install`
+- **Run**: `bun run build && FINANCE_TOKEN=$(openssl rand -hex 32) bun run start`
+- **Verify**: `bun test server ingest`
+- **Config**: `FINANCE_ORIGIN`, `FINANCE_TOKEN`, `FINANCE_ANTHROPIC_KEY`, `FINANCE_PDF_PASSWORD`, `FINANCE_AUTH_ORIGIN`, `FINANCE_DATA`, `FINANCE_DIST`, `FINANCE_PORT`, `OTEL_EXPORTER_OTLP_ENDPOINT`
+- **Secrets**: the bearer token, the Anthropic key and the statement PDF password, in the env file on the host. The ledger is the SQLite file in `FINANCE_DATA`.
+- **Limits**: one owner. Statement parsers exist only for the banks listed under Features.
+
+## Development
+
+```sh
+git clone https://github.com/zyx-tw/finance && cd finance
+bun install
+bun test server ingest && bun run typecheck && bun run lint
+```
+
+CI runs the tests, the typecheck, lint and the build. A merge to main deploys through land.
 
 ## License
 
