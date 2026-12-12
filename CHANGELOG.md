@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/zyx-tw/finance/compare/v0.1.1...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **ledger:** tag a deposit as stipend, TA pay, assistant pay, travel, reimbursement or refund ([#65](https://github.com/zyx-tw/finance/issues/65)) ([d3b7ee1](https://github.com/zyx-tw/finance/commit/d3b7ee145fda364927d258445efd3778da5c7ac2)), closes [#64](https://github.com/zyx-tw/finance/issues/64)
+
 ## [0.1.1](https://github.com/zyx-tw/finance/compare/v0.1.0...v0.1.1) (2026-12-11)
 
 
