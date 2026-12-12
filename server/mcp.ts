@@ -1,4 +1,4 @@
-import { CATEGORIES } from "./categories"
+import { CATEGORIES, TAGS } from "./categories"
 import { HttpError, json, readJson } from "./http"
 import type { Ledger } from "./ledger"
 import { log } from "./otel"
@@ -19,7 +19,7 @@ export function createMcp(ledger: Ledger) {
   const tools: Tool[] = [
     {
       name: "get_summary",
-      description: "Net worth, the period's income, spending, savings rate, runway in months, spending against the usual month, spending by category, income by source, and every month's totals. The period is a month or a whole year. Amounts are in TWD.",
+      description: "Net worth, the period's income, spending, savings rate, runway in months, spending against the usual month, spending by category, income by source, tagged deposits by tag (income: true for income tags), and every month's totals. The period is a month or a whole year. Amounts are in TWD.",
       inputSchema: object({ month: period }),
       run: args => ledger.summary(str(args.month)),
     },
@@ -50,9 +50,9 @@ export function createMcp(ledger: Ledger) {
     {
       name: "set_category",
       description:
-        "Set one transaction's category, or mark it as a transfer between own accounts with kind=transfer. The merchant's other rows that nobody set by hand follow the category. note says what the payment really was (shown beside the description, found by search); it stays on this row only, and an empty string clears it.",
-      inputSchema: object({ id: { type: "integer" }, category: { type: "string", enum: [...CATEGORIES] }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] }, note: { type: "string", maxLength: 500 } }, ["id"]),
-      run: args => ledger.setCategory(Number(args.id), { category: args.category, kind: args.kind, note: args.note }),
+        "Set one transaction's category, or mark it as a transfer between own accounts with kind=transfer. The merchant's other rows that nobody set by hand follow the category. note says what the payment really was (shown beside the description, found by search); it stays on this row only, and an empty string clears it. tag says what one deposit was when a payer sends several kinds under one name: stipend, teaching (TA pay, lecture fees) and assistant (part-time assistant pay) make the row income; travel (a travel claim), reimbursement (money paid back) and refund make it a transfer, no income. A tag stays on this row only; null clears it. get_summary adds up the tags of the period.",
+      inputSchema: object({ id: { type: "integer" }, category: { type: "string", enum: [...CATEGORIES] }, kind: { type: "string", enum: ["expense", "income", "transfer", "fee"] }, note: { type: "string", maxLength: 500 }, tag: { type: ["string", "null"], enum: [...TAGS, null] } }, ["id"]),
+      run: args => ledger.setCategory(Number(args.id), { category: args.category, kind: args.kind, note: args.note, tag: args.tag }),
     },
     {
       name: "import",

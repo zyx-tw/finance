@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
-import { CATEGORIES, categorize, merchantOf, normalize } from "./categories"
+import { CATEGORIES, INCOME_TAGS, TAGS, categorize, merchantOf, normalize, type Tag } from "./categories"
 import type { Placed, Unsorted } from "./ai"
 import type { Db } from "./db"
 import { HttpError } from "./http"
@@ -24,12 +24,13 @@ export type Tx = {
   category: string | null
   category_source: string | null
   note: string | null
+  tag: Tag | null
 }
 
 /** Journal steps of batches still in place, not undone already. */
 const LIVE = "select u.* from batch_undo u join batches b on b.id = u.batch where b.reverted_at is null and u.void = 0"
 /** Every column of a transaction, to put a whole row back as it was. */
-const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "description", "merchant", "kind", "category", "category_source", "external_id", "source", "batch", "created_at", "provisional", "note"] as const
+const TX_COLUMNS = ["id", "account_id", "date", "posted_date", "amount", "description", "merchant", "kind", "category", "category_source", "external_id", "source", "batch", "created_at", "provisional", "note", "tag"] as const
 /** A provisional row and a statement row are one transaction when the account and amount agree within this many days. */
 const SETTLE_DAYS = 3
 
@@ -41,6 +42,8 @@ type Filed = { kind: string; category: string | null; category_source: string | 
 const filed = (row: Filed): Filed => ({ kind: row.kind, category: row.category, category_source: row.category_source })
 /** A row's note: what a revert puts back when an import copied one onto it. */
 type Noted = { note: string | null }
+/** A row's tag, journaled like its note. */
+type Tagged = { tag: string | null }
 
 /** A batch id: what an importer names its import, or what the server names it. */
 const BATCH = /^[a-z0-9][a-z0-9.:_-]*$/
@@ -320,6 +323,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       statement: key => db.query("select closing_date, due_date, amount_due from statements where account_id = ? and period = ?").get(...(JSON.parse(key) as [string, string])),
       row: key => db.query("select kind, category, category_source from transactions where id = ?").get(Number(key)),
       note: key => db.query("select note from transactions where id = ?").get(Number(key)),
+      tag: key => db.query("select tag from transactions where id = ?").get(Number(key)),
       account: key => db.query("select name, kind, institution from accounts where id = ?").get(key),
     }
     // Writes a value back; null means the value did not exist before any batch.
@@ -336,6 +340,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         if (value) db.query("update transactions set kind = ?, category = ?, category_source = ? where id = ?").run(value.kind as string, value.category as string | null, value.category_source as string | null, Number(key))
       } else if (kind === "note") {
         if (value) db.query("update transactions set note = ? where id = ?").run(value.note as string | null, Number(key))
+      } else if (kind === "tag") {
+        if (value) db.query("update transactions set tag = ? where id = ?").run(value.tag as string | null, Number(key))
       } else if (kind === "account") {
         if (value) db.query("update accounts set name = ?, kind = ?, institution = ? where id = ?").run(value.name as string, value.kind as string, value.institution as string, key)
         else {
@@ -416,8 +422,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
         db.query("update settled set row = ?, batch = case when batch = ? then ? else batch end where account_id = ? and external_id = ?").run(JSON.stringify({ ...row, batch: claim.batch }), batch, claim.batch, s.account_id, s.external_id)
         // Its pair goes with it, as for a row handed over above.
         if (row.id !== undefined) db.query("update batch_undo set batch = ? where batch = ? and kind = 'row' and partner is not null and (key = ? or partner = ?)").run(claim.batch, batch, String(row.id), row.id as number)
-        // So do the category and the note it set on its statement row.
-        db.query("update batch_undo set batch = ? where batch = ? and kind in ('row', 'note') and partner is null and key = ?").run(claim.batch, batch, String(s.official))
+        // So do the category, the note and the tag it set on its statement row.
+        db.query("update batch_undo set batch = ? where batch = ? and kind in ('row', 'note', 'tag') and partner is null and key = ?").run(claim.batch, batch, String(s.official))
       }
       // A statement row another batch sent too stays, and still stands for its notice: the record passes to that batch.
       // A notice this batch sent itself goes with it, whoever keeps the statement row.
@@ -429,7 +435,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       // Each value this batch wrote, once, by its last write; accounts last, once nothing of this batch uses them.
       const mine = db.query("select kind, key, max(seq) as seq from batch_undo where batch = ? and kind != 'claim' and void = 0 group by kind, key order by kind = 'account', seq desc").all(batch) as { kind: string; key: string; seq: number }[]
       for (const { kind, key, seq } of mine) {
-        if ((kind === "row" || kind === "note") && gone.has(Number(key))) continue
+        if ((kind === "row" || kind === "note" || kind === "tag") && gone.has(Number(key))) continue
         const last = db.query("select * from batch_undo where seq = ?").get(seq) as Step
         // A batch still in place wrote this value later: the value is its, not ours.
         if (db.query(`${live} and u.kind = ? and u.key = ? and u.seq > ?`).get(kind, key, seq)) {
@@ -568,7 +574,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     allowed: (o: { id: number; date: string }, n: NoticeRow) => boolean,
     fresh: Set<number>,
     owner: (official: number, notice: NoticeRow) => string,
-    journal: (batch: string, kind: "row" | "note", key: string, before: Filed | Noted, after: Filed | Noted) => void,
+    journal: (batch: string, kind: "row" | "note" | "tag", key: string, before: Filed | Noted | Tagged, after: Filed | Noted | Tagged) => void,
   ) {
     const done = { fresh: 0, replaced: 0 }
     const notices = db.query("select * from transactions where account_id = ? and amount = ? and provisional = 1").all(account, amount) as NoticeRow[]
@@ -594,6 +600,12 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       if (p.note && noted.note === null) {
         db.query("update transactions set note = ? where id = ?").run(p.note, o.id)
         journal(p.batch ?? owner(o.id, p), "note", String(o.id), noted, { note: p.note })
+      }
+      // So does its tag.
+      const tagged = db.query("select tag from transactions where id = ?").get(o.id) as Tagged
+      if (p.tag && tagged.tag === null) {
+        db.query("update transactions set tag = ? where id = ?").run(p.tag, o.id)
+        journal(p.batch ?? owner(o.id, p), "tag", String(o.id), tagged, { tag: p.tag })
       }
       // A row paired with the notice row stands alone again, so it can pair with the statement row.
       for (const step of db.query(`${LIVE} and u.kind = 'row' and u.partner = ?`).all(p.id) as { key: string; before: string | null; after: string }[]) {
@@ -713,6 +725,16 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
             .all(`${current}-%`) as { name: string; amount: number }[]
         ).map(s => ({ ...s, amount: money(s.amount) }))
       : []
+    // Tagged deposits by tag, income first: what a payer's money was, apart from what came back.
+    const tags = current
+      ? (
+          db
+            .query(`select tag, sum(amount) as amount, count(*) as count from transactions where tag is not null and date like ? group by 1 order by 2 desc`)
+            .all(`${current}-%`) as { tag: Tag; amount: number; count: number }[]
+        )
+          .map(t => ({ ...t, amount: money(t.amount), income: INCOME_TAGS.includes(t.tag) }))
+          .sort((a, b) => Number(b.income) - Number(a.income))
+      : []
     const all = accounts()
     const known = all.filter(a => a.balance !== null)
     return {
@@ -731,6 +753,7 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       months,
       categories,
       income_sources: incomeSources,
+      tags,
       accounts: all,
     }
   }
@@ -749,19 +772,21 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
     if (filter.q) add("(merchant like ? or description like ? or note like ?)", `%${normalize(filter.q)}%`, `%${filter.q}%`, `%${filter.q}%`)
     if (filter.inbox) where.push("kind in ('expense', 'income') and category is null")
     const rows = db
-      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, provisional, note from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
+      .query(`select id, account_id, date, posted_date, amount, description, merchant, kind, category, category_source, provisional, note, tag from transactions ${where.length ? `where ${where.join(" and ")}` : ""} order by date desc, id desc limit ?`)
       .all(...args, Math.min(Math.max(filter.limit ?? 500, 1), 2000)) as (Tx & { provisional: number })[]
     return rows.map(r => ({ ...r, amount: money(r.amount), provisional: r.provisional === 1 }))
   }
 
   /** A choice made by hand: it holds for this row, and for the merchant's other rows nobody chose. */
-  function setCategory(id: number, patch: { category?: unknown; kind?: unknown; note?: unknown }) {
+  function setCategory(id: number, patch: { category?: unknown; kind?: unknown; note?: unknown; tag?: unknown }) {
     const row = db.query("select id, merchant, kind, amount from transactions where id = ?").get(id) as { id: number; merchant: string; kind: TxKind; amount: number } | null
     if (!row) throw new HttpError(404)
     // Check every field before writing any, so a 422 leaves the row as it was.
     if (patch.note !== undefined && patch.note !== null && typeof patch.note !== "string") throw new HttpError(422, "note must be a string or null")
     if (patch.kind !== undefined && !TX_KINDS.includes(patch.kind as TxKind)) throw new HttpError(422, `kind must be one of ${TX_KINDS.join(", ")}`)
     if (patch.category !== undefined && !CATEGORIES.includes(patch.category as (typeof CATEGORIES)[number])) throw new HttpError(422, `category must be one of ${CATEGORIES.join(", ")}`)
+    if (patch.tag !== undefined && patch.tag !== null && !TAGS.includes(patch.tag as Tag)) throw new HttpError(422, `tag must be one of ${TAGS.join(", ")}, or null`)
+    if (patch.tag !== undefined && patch.tag !== null && row.amount <= 0) throw new HttpError(422, "a tag is for money that came in")
     let same = 0
     db.transaction(() => {
       // A note belongs to this row only: the merchant's other rows were other payments.
@@ -789,6 +814,14 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
              where ${OTHERS} and kind != 'fee' and (kind != 'transfer' or category_source in ('model', 'merchant'))`,
           )
           .run(patch.category as string, row.merchant, id).changes
+      }
+      // A tag says what this one deposit was, and with it whether it is income: it holds for this row only,
+      // because one payer sends income and paid-back money under the same name.
+      if (patch.tag !== undefined) {
+        const tag = patch.tag as Tag | null
+        if (tag === null) db.query("update transactions set tag = null where id = ?").run(id)
+        else if (INCOME_TAGS.includes(tag)) db.query("update transactions set tag = ?, kind = 'income', category = 'Income', category_source = 'user' where id = ?").run(tag, id)
+        else db.query("update transactions set tag = ?, kind = 'transfer', category = null, category_source = 'user' where id = ?").run(tag, id)
       }
     })()
     return { ok: true, same_merchant: same }

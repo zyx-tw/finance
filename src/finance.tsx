@@ -22,6 +22,8 @@ const CATEGORY_LABEL: Record<string, string> = {
   Health: "醫療", Entertainment: "娛樂", Education: "教育", Housing: "居住", Income: "收入", Fees: "手續費", Other: "其他", Transfer: "轉帳", Uncategorized: "未分類",
 }
 // A row is one of the categories, or a transfer between own accounts, which is no cost and no income.
+// What one deposit was. The first three are income; the others pay back money spent, so they are no income.
+const TAG_LABEL: Record<string, string> = { stipend: "獎助金", teaching: "助教費", assistant: "兼任助理", travel: "出差", reimbursement: "代墊撥還", refund: "退費" }
 const CATEGORY_ITEMS = [...CATEGORIES, "Transfer"].map(value => ({ value, label: CATEGORY_LABEL[value] }))
 
 export function FinanceApp() {
@@ -186,6 +188,31 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
           </TableBody>
         </Table>
       </section>
+
+      {summary.tags.length > 0 && (
+        <section aria-labelledby="tags-title" className="flex flex-col gap-4">
+          <SectionTitle id="tags-title" title="入帳類型" />
+          <Table>
+            <TableBody>
+              {[true, false].map(income => {
+                const tags = summary.tags.filter(t => t.income === income)
+                if (!tags.length) return null
+                return (
+                  <Group key={String(income)} label={income ? "收入" : "不算收入"} total={tags.reduce((sum, t) => sum + t.amount, 0)}>
+                    {tags.map(t => (
+                      <TableRow key={t.tag}>
+                        <TableCell className="pl-6">{TAG_LABEL[t.tag] ?? t.tag}</TableCell>
+                        <TableCell className="hidden text-right text-muted-foreground tabular-nums sm:table-cell">{t.count}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(t.amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </Group>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </section>
+      )}
 
       <section aria-labelledby="accounts-title" className="flex flex-col gap-4">
         <SectionTitle id="accounts-title" title="資產負債" />
@@ -362,6 +389,7 @@ function Transactions({ summary, onMonth, onChange }: { summary: Summary; onMont
                 <span className="block truncate">
                   {row.provisional && <span className="mr-1.5 text-caption text-muted-foreground">暫記</span>}
                   {row.merchant}
+                  {row.tag && <span className="ml-2 text-caption text-muted-foreground">{TAG_LABEL[row.tag] ?? row.tag}</span>}
                   {row.note && <span className="ml-2 text-muted-foreground">{row.note}</span>}
                 </span>
                 {/* On a phone the date and amount sit under the name. */}
