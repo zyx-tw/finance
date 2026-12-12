@@ -20,7 +20,8 @@ function ledger() {
   const idOf = (ext: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select id from transactions where external_id = ?").get(ext) as { id: number }; db.close(); return r.id }
   const idIn = (b: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select id from transactions where batch = ?").get(b) as { id: number }; db.close(); return r.id }
   const noteOf = (ext: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select note from transactions where external_id = ?").get(ext) as { note: string | null }; db.close(); return r.note }
-  return { send, patch, idOf, idIn, noteOf, revert: (b: string) => req(`/api/v1/batches/${b}/revert`, { method: "POST" }), snap, done: () => rmSync(dir, { recursive: true, force: true }) }
+  const tagOf = (ext: string) => { const db = new Database(join(dir, "data/finance.db"), { readonly: true }); const r = db.query("select tag, kind from transactions where external_id = ?").get(ext) as { tag: string | null; kind: string }; db.close(); return r }
+  return { send, patch, idOf, idIn, noteOf, tagOf, revert: (b: string) => req(`/api/v1/batches/${b}/revert`, { method: "POST" }), snap, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 const B: Record<string, unknown> = {
   "a-1": { batch: "a-1", transactions: [{ account: "card", date: "2025-06-03", amount: -700, description: "店 通知", external_id: "notice:a:0", provisional: true }] },
@@ -147,6 +148,18 @@ test("a note copied from a notice onto the statement row leaves with the notice 
   expect(l.noteOf("s:0")).toBe("午餐")
   await l.revert("n-1")
   expect(l.noteOf("s:0")).toBeNull()
+  l.done()
+})
+
+test("a tag copied from a notice onto the statement row leaves with the notice batch", async () => {
+  const l = ledger()
+  await l.send({ accounts: [{ id: "bank", name: "Bank", kind: "deposit" }] })
+  await l.send({ batch: "n-1", transactions: [{ account: "bank", date: "2025-06-03", amount: 300, description: "學校 通知", external_id: "notice:n:0", provisional: true }] })
+  await l.patch(l.idOf("notice:n:0"), { tag: "reimbursement" })
+  await l.send({ batch: "s-1", transactions: [{ account: "bank", date: "2025-06-03", amount: 300, description: "學校 本筆", external_id: "s:0" }] })
+  expect(l.tagOf("s:0")).toEqual({ tag: "reimbursement", kind: "transfer" })
+  await l.revert("n-1")
+  expect(l.tagOf("s:0").tag).toBeNull()
   l.done()
 })
 

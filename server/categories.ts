@@ -61,3 +61,13 @@ export function categorize(description: string): Category | null {
   for (const [category, pattern] of RULES) if (pattern.test(text)) return category
   return null
 }
+
+/**
+ * What a deposit was, for money in that one payer sends for different reasons
+ * (a university pays a stipend, TA pay and travel claims under one name).
+ * A tag holds for its row only. The first three are income; the others pay
+ * back money the owner spent, so they are no income (the row is a transfer).
+ */
+export const TAGS = ["stipend", "teaching", "assistant", "travel", "reimbursement", "refund"] as const
+export type Tag = (typeof TAGS)[number]
+export const INCOME_TAGS: readonly Tag[] = ["stipend", "teaching", "assistant"]

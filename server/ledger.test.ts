@@ -175,6 +175,43 @@ test("a note stays on its row, shows in the list and is found by search", async 
   expect(await body(req(`/api/v1/transactions?q=${encodeURIComponent("鐘點")}`))).toEqual([])
 })
 
+test("a tag files one deposit as income or as money paid back, and the summary adds tags up", async () => {
+  await req("/api/v1/import", {
+    method: "POST",
+    body: JSON.stringify({
+      batch: "tags-1",
+      transactions: [
+        { account: "bank", date: "2026-11-05", amount: 1200, description: "學校 GR-1" },
+        { account: "bank", date: "2026-11-06", amount: 800, description: "學校 GR-1" },
+        { account: "bank", date: "2026-11-07", amount: 500, description: "學校 GR-1" },
+      ],
+    }),
+  })
+  const rows = (await body(req("/api/v1/transactions?q=" + encodeURIComponent("學校")))) as { id: number; amount: number; kind: string; tag: string | null }[]
+  const by = (amount: number) => rows.find(r => r.amount === amount)!
+  const before = (await body(req("/api/v1/summary?month=2026-11"))).income
+  expect((await body(req(`/api/v1/transactions/${by(800).id}`, { method: "PATCH", body: JSON.stringify({ tag: "travel" }) }))).same_merchant).toBe(0)
+  await req(`/api/v1/transactions/${by(1200).id}`, { method: "PATCH", body: JSON.stringify({ tag: "teaching" }) })
+  const after = (await body(req("/api/v1/transactions?q=" + encodeURIComponent("學校")))) as typeof rows
+  const now = (amount: number) => after.find(r => r.amount === amount)!
+  // Only the tagged rows change: the payer's other deposit keeps its kind and has no tag.
+  expect([now(800).kind, now(800).tag]).toEqual(["transfer", "travel"])
+  expect([now(1200).kind, now(1200).tag]).toEqual(["income", "teaching"])
+  expect([now(500).kind, now(500).tag]).toEqual([by(500).kind, null])
+  const summary = await body(req("/api/v1/summary?month=2026-11"))
+  expect(summary.income).toBe(before - (by(800).kind === "income" ? 800 : 0))
+  expect(summary.tags).toEqual([
+    { tag: "teaching", amount: 1200, count: 1, income: true },
+    { tag: "travel", amount: 800, count: 1, income: false },
+  ])
+  expect((await req(`/api/v1/transactions/${by(500).id}`, { method: "PATCH", body: JSON.stringify({ tag: "bonus" }) })).status).toBe(422)
+  const [spent] = await body(req("/api/v1/transactions?q=咖啡店"))
+  expect((await req(`/api/v1/transactions/${spent.id}`, { method: "PATCH", body: JSON.stringify({ tag: "refund" }) })).status).toBe(422)
+  await req(`/api/v1/transactions/${by(800).id}`, { method: "PATCH", body: JSON.stringify({ tag: null }) })
+  expect((await body(req("/api/v1/summary?month=2026-11"))).tags.map((t: { tag: string }) => t.tag)).toEqual(["teaching"])
+  await req("/api/v1/batches/tags-1/revert", { method: "POST" })
+})
+
 test("mcp lists its tools and answers a call", async () => {
   expect((await mcp("initialize", { protocolVersion: "2025-06-18" })).result.serverInfo.name).toBe("finance")
   expect((await mcp("tools/list")).result.tools.map((t: { name: string }) => t.name)).toContain("get_recurring")

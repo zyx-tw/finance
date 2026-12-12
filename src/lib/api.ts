@@ -15,6 +15,8 @@ export type Summary = {
   months: { month: string; income: number; spending: number; net: number; net_worth: number | null }[]
   categories: { category: string; amount: number; count: number }[]
   income_sources: { name: string; amount: number }[]
+  /** Tagged deposits by tag; income marks the tags that count as income. */
+  tags: { tag: string; amount: number; count: number; income: boolean }[]
   accounts: Account[]
 }
 
@@ -31,6 +33,8 @@ export type Transaction = {
   provisional: boolean
   /** What the payment really was, written by hand. */
   note: string | null
+  /** What one deposit was (stipend, teaching, ...), set by hand. */
+  tag: string | null
 }
 
 export type Recurring = {
