@@ -86,8 +86,12 @@ const note = (id: string, kind: string, reason: string) => {
     )
 }
 
+// SATCHEL_PEEK: reading bank mail here must not mark it read in the person's mailboxes.
 const satchel = (...argv: string[]) =>
-  execFileSync("satchel", argv, { maxBuffer: 256 * 1024 * 1024 })
+  execFileSync("satchel", argv, {
+    maxBuffer: 256 * 1024 * 1024,
+    env: { ...process.env, SATCHEL_PEEK: "1" },
+  })
 const token = () =>
   process.env.FINANCE_TOKEN ??
   execFileSync("kilo-secrets", ["get", "finance-token"], {
