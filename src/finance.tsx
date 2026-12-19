@@ -78,11 +78,14 @@ function Workspace() {
   return (
     <TooltipProvider>
       <Tabs value={tab} onValueChange={value => setTab(value as Tab)}>
-        <TabsList className="mb-6 max-w-full overflow-x-auto">
-          <TabsTrigger value="overview">總覽</TabsTrigger>
-          <TabsTrigger value="transactions">交易</TabsTrigger>
-          <TabsTrigger value="recurring">定期扣款</TabsTrigger>
-        </TabsList>
+        <div className="mb-6 flex items-center justify-between gap-4">
+          <TabsList className="max-w-full overflow-x-auto">
+            <TabsTrigger value="overview">總覽</TabsTrigger>
+            <TabsTrigger value="transactions">交易</TabsTrigger>
+            <TabsTrigger value="recurring">定期扣款</TabsTrigger>
+          </TabsList>
+          {LAYOUT && tab === "overview" && <MonthSelect summary={summary} onMonth={setMonth} />}
+        </div>
         {tab === "overview" && <Overview summary={summary} onMonth={setMonth} />}
         {tab === "recurring" && <RecurringView />}
         {tab === "transactions" && <Transactions summary={summary} onMonth={setMonth} onChange={load} />}
@@ -142,6 +145,7 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
   return (
     <div className="flex flex-col gap-12">
       {PREVIEW && <Candidates summary={summary} onMonth={onMonth} />}
+      {LAYOUT && <Glance summary={summary} onMonth={onMonth} layout={LAYOUT} />}
       <section aria-label="淨資產">
         <p className="text-caption text-muted-foreground">淨資產</p>
         <p className="text-title font-medium tabular-nums sm:text-display">{summary.net_worth === null ? "-" : money(summary.net_worth)}</p>
@@ -149,7 +153,7 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
         {worth.length > 1 && <BrailleChart aria-label="淨資產走勢" values={worth} rows={3} variant="area" className="mt-6 text-muted-foreground" />}
       </section>
 
-      <section aria-labelledby="month-title" className="flex flex-col gap-6">
+      {!LAYOUT && <section aria-labelledby="month-title" className="flex flex-col gap-6">
         <div className="flex items-center justify-between gap-4">
           <SectionTitle id="month-title" title={summary.month?.length === 4 ? "全年" : "本月"} />
           <MonthSelect summary={summary} onMonth={onMonth} />
@@ -160,7 +164,7 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
           <Stat label="支出" value={money(summary.spending)} />
           <Stat label="結餘" value={money(summary.saved)} tone={summary.saved < 0 ? "high" : undefined} />
         </dl>
-      </section>
+      </section>}
 
       <section aria-labelledby="spending-title" className="flex flex-col gap-4">
         <SectionTitle id="spending-title" title="支出" />
@@ -233,6 +237,114 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
         </Table>
       </section>
     </div>
+  )
+}
+
+// Mockups for #72: ?layout=a|b|c puts one candidate home at the top.
+const LAYOUT = new URLSearchParams(window.location.search).get("layout")
+const INCOME_LABEL: Record<string, string> = { stipend: "獎助金", teaching: "助教費", assistant: "兼任助理", other: "其他" }
+
+function Glance({ summary, onMonth, layout }: { summary: Summary; onMonth: (month: string) => void; layout: string }) {
+  const at = summary.months.findIndex(m => m.month === summary.month)
+  const prev = at > 0 ? summary.months[at - 1].spending : null
+  const delta = prev === null ? null : summary.spending - prev
+  const versus = delta === null ? null : `比上月 ${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))}`
+  const accounts = summary.spending_by_account
+  const kinds = summary.income_kinds
+  void onMonth
+  if (layout === "a")
+    return (
+      <section className="flex flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          <p className="text-caption text-muted-foreground">支出</p>
+          <p className="flex items-baseline justify-between gap-4">
+            <span className="text-title font-medium tabular-nums">{money(summary.spending)}</span>
+            <span className="text-caption text-muted-foreground tabular-nums">{versus}</span>
+          </p>
+          <dl className="flex flex-col">
+            {accounts.map(a => (
+              <div key={a.account} className="flex justify-between gap-4">
+                <dt className="truncate">{a.name}</dt>
+                <dd className="tabular-nums">{money(a.amount)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <div className="flex flex-col gap-2">
+          <p className="text-caption text-muted-foreground">收入</p>
+          <p className="text-title font-medium tabular-nums">{money(summary.income)}</p>
+          <dl className="flex flex-col">
+            {kinds.map(k => (
+              <div key={k.kind} className="flex justify-between gap-4">
+                <dt>{INCOME_LABEL[k.kind] ?? k.kind}</dt>
+                <dd className="tabular-nums">{money(k.amount)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+    )
+  if (layout === "b")
+    return (
+      <section className="flex flex-col gap-6">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
+          <div>
+            <dt className="text-caption text-muted-foreground">支出</dt>
+            <dd className="text-title font-medium tabular-nums">{money(summary.spending)}</dd>
+            <dd className="text-caption text-muted-foreground tabular-nums">{versus}</dd>
+          </div>
+          <div>
+            <dt className="text-caption text-muted-foreground">收入</dt>
+            <dd className="text-title font-medium tabular-nums">{money(summary.income)}</dd>
+          </div>
+        </dl>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t pt-4">
+          {accounts.map(a => (
+            <div key={a.account} className="min-w-0">
+              <dt className="truncate text-caption text-muted-foreground">{a.name}</dt>
+              <dd className="tabular-nums">{money(a.amount)}</dd>
+            </div>
+          ))}
+        </dl>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t pt-4">
+          {kinds.map(k => (
+            <div key={k.kind}>
+              <dt className="text-caption text-muted-foreground">{INCOME_LABEL[k.kind] ?? k.kind}</dt>
+              <dd className="tabular-nums">{money(k.amount)}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    )
+  return (
+    <section className="flex flex-col gap-4">
+      <Table className="[&_td]:py-1.5">
+        <TableBody>
+          <TableRow>
+            <TableCell className="font-medium">支出</TableCell>
+            <TableCell className="text-right text-caption text-muted-foreground tabular-nums">{versus}</TableCell>
+            <TableCell className="text-right font-medium tabular-nums">{money(summary.spending)}</TableCell>
+          </TableRow>
+          {accounts.map(a => (
+            <TableRow key={a.account}>
+              <TableCell colSpan={2} className="max-w-0 truncate pl-6">{a.name}</TableCell>
+              <TableCell className="text-right tabular-nums">{money(a.amount)}</TableCell>
+            </TableRow>
+          ))}
+          <TableRow>
+            <TableCell className="font-medium">收入</TableCell>
+            <TableCell />
+            <TableCell className="text-right font-medium tabular-nums">{money(summary.income)}</TableCell>
+          </TableRow>
+          {kinds.map(k => (
+            <TableRow key={k.kind}>
+              <TableCell colSpan={2} className="pl-6">{INCOME_LABEL[k.kind] ?? k.kind}</TableCell>
+              <TableCell className="text-right tabular-nums">{money(k.amount)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </section>
   )
 }
 
