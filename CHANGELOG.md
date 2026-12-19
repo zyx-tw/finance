@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/zyx-tw/finance/compare/v0.1.1...v0.2.0) (2026-12-19)
+
+
+### Features
+
+* home shows the month's spending per account and income by kind ([#73](https://github.com/zyx-tw/finance/issues/73)) ([7322373](https://github.com/zyx-tw/finance/commit/73223735c88169b96bfc63d330af86937242a911))
+* **ledger:** tag a deposit as stipend, TA pay, assistant pay, travel, reimbursement or refund ([#65](https://github.com/zyx-tw/finance/issues/65)) ([d3b7ee1](https://github.com/zyx-tw/finance/commit/d3b7ee145fda364927d258445efd3778da5c7ac2)), closes [#64](https://github.com/zyx-tw/finance/issues/64)
+
+
+### Bug fixes
+
+* **corners:** keep the top corners fixed over a solid band on pages that scroll ([#76](https://github.com/zyx-tw/finance/issues/76)) ([f02f595](https://github.com/zyx-tw/finance/commit/f02f5959e98bfa17d830d737941f0df1f9327d67))
+* **corners:** scroll the corners away instead of a fixed edge fade ([#74](https://github.com/zyx-tw/finance/issues/74)) ([a067b2f](https://github.com/zyx-tw/finance/commit/a067b2f56c04c3547d02435ed5347d54d9f95d64))
+* **ingest:** read bank mail with SATCHEL_PEEK so it stays unread ([#70](https://github.com/zyx-tw/finance/issues/70)) ([10984aa](https://github.com/zyx-tw/finance/commit/10984aa747850584034c1f0300f662b4485e194b))
+
 ## [0.1.1](https://github.com/zyx-tw/finance/compare/v0.1.0...v0.1.1) (2026-12-11)
 
 
