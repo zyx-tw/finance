@@ -17,6 +17,10 @@ export type Summary = {
   income_sources: { name: string; amount: number }[]
   /** Tagged deposits by tag; income marks the tags that count as income. */
   tags: { tag: string; amount: number; count: number; income: boolean }[]
+  /** The period's spending per account, the same rows as spending. */
+  spending_by_account: { account: string; name: string; kind: string; amount: number; count: number }[]
+  /** The period's income by income tag; other holds every untagged deposit. Adds up to income. */
+  income_kinds: { kind: string; amount: number; count: number }[]
   accounts: Account[]
 }
 

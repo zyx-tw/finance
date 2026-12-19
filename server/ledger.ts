@@ -735,6 +735,29 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
           .map(t => ({ ...t, amount: money(t.amount), income: INCOME_TAGS.includes(t.tag) }))
           .sort((a, b) => Number(b.income) - Number(a.income))
       : []
+    // Spending per account, the same rows as the total: what each card and each bank account paid for.
+    const spendingByAccount = current
+      ? (
+          db
+            .query(
+              `select t.account_id as account, a.name, a.kind, -sum(t.amount) as amount, count(*) as count
+               from transactions t join accounts a on a.id = t.account_id
+               where t.kind in ('expense', 'fee') and t.date like ? group by 1 order by 4 desc`,
+            )
+            .all(`${current}-%`) as { account: string; name: string; kind: string; amount: number; count: number }[]
+        ).map(a => ({ ...a, amount: money(a.amount) }))
+      : []
+    // Income by what it was: an income tag, or other for every untagged deposit, so the kinds add up to the income.
+    const incomeKinds = current
+      ? (
+          db
+            .query(
+              `select case when tag in (${INCOME_TAGS.map(() => "?").join(", ")}) then tag else 'other' end as kind, sum(amount) as amount, count(*) as count
+               from transactions where kind = 'income' and date like ? group by 1 order by 2 desc`,
+            )
+            .all(...INCOME_TAGS, `${current}-%`) as { kind: string; amount: number; count: number }[]
+        ).map(k => ({ ...k, amount: money(k.amount) }))
+      : []
     const all = accounts()
     const known = all.filter(a => a.balance !== null)
     return {
@@ -754,6 +777,8 @@ export function createLedger(db: Db, today = () => new Date().toISOString().slic
       categories,
       income_sources: incomeSources,
       tags,
+      spending_by_account: spendingByAccount,
+      income_kinds: incomeKinds,
       accounts: all,
     }
   }
