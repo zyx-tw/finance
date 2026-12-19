@@ -7,6 +7,7 @@ import { SectionTitle } from "@/components/section-title"
 import { TaskShell } from "@/components/task-shell"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Stat as StatRow, StatList } from "@/components/ui/stat"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CATEGORIES, api, money, patch, post, type Card, type Recurring, type Summary, type Transaction } from "@/lib/api"
@@ -233,14 +234,11 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
 /** One line per item: a name on the left, an amount on the right. */
 function Lines({ items }: { items: { key: string; label: string; amount: number }[] }) {
   return (
-    <dl className="flex flex-col">
+    <StatList>
       {items.map(item => (
-        <div key={item.key} className="flex justify-between gap-4">
-          <dt className="truncate">{item.label}</dt>
-          <dd className="tabular-nums">{money(item.amount)}</dd>
-        </div>
+        <StatRow key={item.key} label={<span className="truncate">{item.label}</span>} value={money(item.amount)} />
       ))}
-    </dl>
+    </StatList>
   )
 }
 
