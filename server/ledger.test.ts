@@ -124,6 +124,11 @@ test("a year adds up its months", async () => {
   expect(y.income).toBe(months.reduce((sum: number, m: { income: number }) => sum + m.income, 0))
   expect(y.categories.reduce((sum: number, c: { amount: number }) => sum + c.amount, 0)).toBe(y.spending)
   expect(y.income_sources.reduce((sum: number, c: { amount: number }) => sum + c.amount, 0)).toBe(y.income)
+  for (const period of [y, await body(req("/api/v1/summary?month=2026-07"))]) {
+    expect(period.spending_by_account.reduce((sum: number, a: { amount: number }) => sum + a.amount, 0)).toBe(period.spending)
+    expect(period.income_kinds.reduce((sum: number, k: { amount: number }) => sum + k.amount, 0)).toBe(period.income)
+  }
+  expect(y.spending_by_account.map((a: { account: string }) => a.account).length).toBeGreaterThan(1)
 })
 
 test("recurring finds both plans of one merchant and skips the delivery app", async () => {
@@ -204,6 +209,10 @@ test("a tag files one deposit as income or as money paid back, and the summary a
     { tag: "teaching", amount: 1200, count: 1, income: true },
     { tag: "travel", amount: 800, count: 1, income: false },
   ])
+  // Income by kind: the teaching tag on its own, every untagged deposit as other, travel left out.
+  expect(summary.income_kinds.find((k: { kind: string }) => k.kind === "teaching")).toEqual({ kind: "teaching", amount: 1200, count: 1 })
+  expect(summary.income_kinds.some((k: { kind: string }) => k.kind === "travel")).toBe(false)
+  expect(summary.income_kinds.reduce((sum: number, k: { amount: number }) => sum + k.amount, 0)).toBe(summary.income)
   expect((await req(`/api/v1/transactions/${by(500).id}`, { method: "PATCH", body: JSON.stringify({ tag: "bonus" }) })).status).toBe(422)
   const [spent] = await body(req("/api/v1/transactions?q=咖啡店"))
   expect((await req(`/api/v1/transactions/${spent.id}`, { method: "PATCH", body: JSON.stringify({ tag: "refund" }) })).status).toBe(422)

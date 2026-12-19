@@ -19,7 +19,7 @@ export function createMcp(ledger: Ledger) {
   const tools: Tool[] = [
     {
       name: "get_summary",
-      description: "Net worth, the period's income, spending, savings rate, runway in months, spending against the usual month, spending by category, income by source, tagged deposits by tag (income: true for income tags), and every month's totals. The period is a month or a whole year. Amounts are in TWD.",
+      description: "Net worth, the period's income, spending, savings rate, runway in months, spending against the usual month, spending by category, income by source, tagged deposits by tag (income: true for income tags), spending per account (spending_by_account: each card and bank account, adds up to spending), income by kind (income_kinds: stipend, teaching, assistant, or other for untagged; adds up to income), and every month's totals. The period is a month or a whole year. Amounts are in TWD.",
       inputSchema: object({ month: period }),
       run: args => ledger.summary(str(args.month)),
     },
