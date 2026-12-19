@@ -1,7 +1,7 @@
 name: release
 
-# A push to main deploys the bundle ci passed to the finance CT on enderchest
-# through land: carrel-deployd there unpacks it and runs deploy/carrel-start.sh.
+# A push to main deploys the bundle ci passed to the finance CT through land
+# (the machine is the repository variable LAND_TENANT): carrel-deployd there unpacks it and runs deploy/carrel-start.sh.
 on:
   push:
     branches: [main]
@@ -19,5 +19,5 @@ jobs:
       bundle: ghcr.io/zyx-tw/finance
       files: deploy/carrel-start.sh
       target: land
-      tenant: enderchest
+      tenant: ${{ vars.LAND_TENANT }}
       app: finance
