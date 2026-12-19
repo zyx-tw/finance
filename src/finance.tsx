@@ -24,6 +24,8 @@ const CATEGORY_LABEL: Record<string, string> = {
 // A row is one of the categories, or a transfer between own accounts, which is no cost and no income.
 // What one deposit was. The first three are income; the others pay back money spent, so they are no income.
 const TAG_LABEL: Record<string, string> = { stipend: "獎助金", teaching: "助教費", assistant: "兼任助理", travel: "出差", reimbursement: "代墊撥還", refund: "退費" }
+// Income by kind: the income tags, and other for every untagged deposit.
+const INCOME_LABEL: Record<string, string> = { stipend: "獎助金", teaching: "助教費", assistant: "兼任助理", other: "其他" }
 const CATEGORY_ITEMS = [...CATEGORIES, "Transfer"].map(value => ({ value, label: CATEGORY_LABEL[value] }))
 
 export function FinanceApp() {
@@ -78,11 +80,15 @@ function Workspace() {
   return (
     <TooltipProvider>
       <Tabs value={tab} onValueChange={value => setTab(value as Tab)}>
-        <TabsList className="mb-6 max-w-full overflow-x-auto">
-          <TabsTrigger value="overview">總覽</TabsTrigger>
-          <TabsTrigger value="transactions">交易</TabsTrigger>
-          <TabsTrigger value="recurring">定期扣款</TabsTrigger>
-        </TabsList>
+        {/* The overview's month sits beside the tabs, so the first screen keeps its rows for the answers. */}
+        <div className="mb-6 flex items-center justify-between gap-4">
+          <TabsList className="max-w-full overflow-x-auto">
+            <TabsTrigger value="overview">總覽</TabsTrigger>
+            <TabsTrigger value="transactions">交易</TabsTrigger>
+            <TabsTrigger value="recurring">定期扣款</TabsTrigger>
+          </TabsList>
+          {tab === "overview" && <MonthSelect summary={summary} onMonth={setMonth} />}
+        </div>
         {tab === "overview" && <Overview summary={summary} onMonth={setMonth} />}
         {tab === "recurring" && <RecurringView />}
         {tab === "transactions" && <Transactions summary={summary} onMonth={setMonth} onChange={load} />}
@@ -142,24 +148,12 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
   return (
     <div className="flex flex-col gap-12">
       {PREVIEW && <Candidates summary={summary} onMonth={onMonth} />}
+      <Glance summary={summary} />
       <section aria-label="淨資產">
         <p className="text-caption text-muted-foreground">淨資產</p>
         <p className="text-title font-medium tabular-nums sm:text-display">{summary.net_worth === null ? "-" : money(summary.net_worth)}</p>
         <p className="mt-2 text-caption text-muted-foreground tabular-nums">資產 {money(summary.assets)}，負債 {money(summary.liabilities)}</p>
         {worth.length > 1 && <BrailleChart aria-label="淨資產走勢" values={worth} rows={3} variant="area" className="mt-6 text-muted-foreground" />}
-      </section>
-
-      <section aria-labelledby="month-title" className="flex flex-col gap-6">
-        <div className="flex items-center justify-between gap-4">
-          <SectionTitle id="month-title" title={summary.month?.length === 4 ? "全年" : "本月"} />
-          <MonthSelect summary={summary} onMonth={onMonth} />
-        </div>
-        {/* 2 columns on a phone: a 6 digit amount in the title size is wider than a third of the row. */}
-        <dl className="grid grid-cols-2 gap-6 sm:grid-cols-3">
-          <Stat label="收入" value={money(summary.income)} />
-          <Stat label="支出" value={money(summary.spending)} />
-          <Stat label="結餘" value={money(summary.saved)} tone={summary.saved < 0 ? "high" : undefined} />
-        </dl>
       </section>
 
       <section aria-labelledby="spending-title" className="flex flex-col gap-4">
@@ -231,6 +225,43 @@ function Overview({ summary, onMonth }: { summary: Summary; onMonth: (month: str
             ))}
           </TableBody>
         </Table>
+      </section>
+    </div>
+  )
+}
+
+/** One line per item: a name on the left, an amount on the right. */
+function Lines({ items }: { items: { key: string; label: string; amount: number }[] }) {
+  return (
+    <dl className="flex flex-col">
+      {items.map(item => (
+        <div key={item.key} className="flex justify-between gap-4">
+          <dt className="truncate">{item.label}</dt>
+          <dd className="tabular-nums">{money(item.amount)}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** The first screen answers 3 things: what the period cost against the month before, which account paid, and what came in. */
+function Glance({ summary }: { summary: Summary }) {
+  const at = summary.months.findIndex(m => m.month === summary.month)
+  const delta = at > 0 ? summary.spending - summary.months[at - 1].spending : null
+  return (
+    <div className="flex flex-col gap-6">
+      <section aria-labelledby="spent-title" className="flex flex-col gap-2">
+        <h2 id="spent-title" className="text-caption text-muted-foreground">支出</h2>
+        <p className="flex items-baseline justify-between gap-4">
+          <span className="text-title font-medium tabular-nums">{money(summary.spending)}</span>
+          {delta !== null && <span className="text-caption text-muted-foreground tabular-nums">比上月 {delta >= 0 ? "+" : "−"}{money(Math.abs(delta))}</span>}
+        </p>
+        <Lines items={summary.spending_by_account.map(a => ({ key: a.account, label: a.name, amount: a.amount }))} />
+      </section>
+      <section aria-labelledby="income-title" className="flex flex-col gap-2">
+        <h2 id="income-title" className="text-caption text-muted-foreground">收入</h2>
+        <p className="text-title font-medium tabular-nums">{money(summary.income)}</p>
+        <Lines items={summary.income_kinds.map(k => ({ key: k.kind, label: INCOME_LABEL[k.kind] ?? k.kind, amount: k.amount }))} />
       </section>
     </div>
   )
