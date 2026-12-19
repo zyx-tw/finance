@@ -26,8 +26,10 @@ export function TaskShell({
   lang?: "en" | "zh-TW"
 }) {
   const chinese = lang === "zh-TW"
+  // A page that scrolls has nothing fixed over it: the top corners scroll
+  // away and the bottom ones close the page.
   return (
-    <>
+    <div className="flex min-h-dvh flex-col">
       <a
         href="#task"
         className="fixed top-5 left-20 z-60 -translate-y-24 rounded-control bg-background px-3 py-2 text-body focus:translate-y-0"
@@ -35,7 +37,7 @@ export function TaskShell({
         {chinese ? "跳至主要內容" : "Skip to content"}
       </a>
       <TopCorners
-        fade
+        scrolls
         trail={[{ label: "finance" }]}
         nav={
           actions && (
@@ -52,7 +54,7 @@ export function TaskShell({
         id="task"
         tabIndex={-1}
         className={cn(
-          "mx-auto min-h-svh w-full px-5 outline-none",
+          "mx-auto w-full flex-1 px-5 outline-none",
           center
             ? "flex flex-col items-center justify-center py-25 text-center"
             : "pt-30 pb-25",
@@ -78,13 +80,13 @@ export function TaskShell({
         {children}
       </main>
       <BottomCorners
-        fade
+        scrolls
         links={
           <LegalLinks
             labels={chinese ? { privacy: "隱私", terms: "條款" } : undefined}
           />
         }
       />
-    </>
+    </div>
   )
 }
