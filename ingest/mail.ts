@@ -207,3 +207,29 @@ export function classify(subject: string, pdfs: number): Kind {
     return "notice"
   return "skip"
 }
+
+export type PdfEnd = {
+  status: "done" | "failed" | "retry"
+  reason?: string
+}
+
+/** The server's answer to a PDF that is not a statement at all. */
+export const NO_PARSER = "no parser knows this statement's layout"
+
+/**
+ * One end for a statement mail from the ends of its PDFs. A bank can attach
+ * more than the statement (Taishin adds a payment slip, an image with no
+ * text): a PDF that no parser knows does not fail the mail when another PDF
+ * of it was imported. A retry still wins, so the next run sends every PDF
+ * again; repeats are skipped.
+ */
+export function statementEnd(ends: PdfEnd[]): PdfEnd {
+  if (ends.some((e) => e.status === "retry"))
+    return ends.find((e) => e.status === "retry")!
+  const imported = ends.some((e) => e.status === "done")
+  const failed = ends.find(
+    (e) =>
+      e.status === "failed" && !(imported && e.reason?.endsWith(NO_PARSER))
+  )
+  return failed ?? { status: "done" }
+}

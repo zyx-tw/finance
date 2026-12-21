@@ -26,6 +26,8 @@ import {
   fromDomain,
   GATE_VERSION,
   isBank,
+  type PdfEnd,
+  statementEnd,
   verifyOutlookCopy,
 } from "./mail"
 import { parseNotice } from "./notices"
@@ -374,7 +376,7 @@ async function handle(m: Found) {
     count.pdfs += pdfs.length
     return
   }
-  let worst: { status: Entry["status"]; reason?: string } = { status: "done" }
+  const ends: PdfEnd[] = []
   for (const pdf of pdfs) {
     count.pdfs++
     const end = outcome(
@@ -382,14 +384,10 @@ async function handle(m: Found) {
     )
     // A statement can bring a new account: the next notice reads the list again.
     if (end.status === "done") accounts = undefined
-    // A retry wins over a failure: the next run sends every PDF of the mail again, and repeats are skipped.
-    if (
-      end.status === "retry" ||
-      (end.status === "failed" && worst.status === "done")
-    )
-      worst = end
+    ends.push(end)
   }
-  mark(worst.status, kind, worst.reason)
+  const end = statementEnd(ends)
+  mark(end.status, kind, end.reason)
 }
 
 let refused = false

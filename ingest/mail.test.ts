@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test"
-import { classify, fromDomain, isBank, verifyOutlookCopy } from "./mail"
+import {
+  classify,
+  fromDomain,
+  isBank,
+  NO_PARSER,
+  statementEnd,
+  verifyOutlookCopy,
+} from "./mail"
 
 // Made-up mail: only the header shapes are real. The order is Outlook's,
 // as measured on real copies: Microsoft's hops, its result and its SPF line
@@ -279,4 +286,20 @@ test("a statement needs its PDF; sign-in alerts and offers are skipped", () => {
   expect(classify("某銀行消費彙整通知", 0)).toBe("notice")
   expect(classify("行動銀行成功登入通知", 0)).toBe("skip")
   expect(classify("限時優惠", 1)).toBe("skip")
+})
+
+test("a statement mail is done when its statement imports beside a slip no parser knows", () => {
+  const slip = { status: "failed" as const, reason: `http-422:${NO_PARSER}` }
+  expect(statementEnd([{ status: "done" }, slip])).toEqual({ status: "done" })
+  expect(statementEnd([slip, { status: "done" }])).toEqual({ status: "done" })
+})
+
+test("a statement mail still fails when nothing imports or a statement is refused", () => {
+  const slip = { status: "failed" as const, reason: `http-422:${NO_PARSER}` }
+  expect(statementEnd([slip])).toEqual(slip)
+  const totals = { status: "failed" as const, reason: "http-422:totals differ" }
+  expect(statementEnd([{ status: "done" }, totals])).toEqual(totals)
+  const retry = { status: "retry" as const, reason: "http-502" }
+  expect(statementEnd([{ status: "done" }, slip, retry])).toEqual(retry)
+  expect(statementEnd([])).toEqual({ status: "done" })
 })
